@@ -196,6 +196,7 @@ private:
     void channelDone();
     void frameDone();
     void rateTick();
+    void capsDone(); // all probes answered: log and emit capsKnown
     void syncFromOffset();  // keep m_pos/m_offs consistent + clamped
     void alignTrigger();    // Shift m_cycle by the interpolated crossing
     double recordStart(double preT0, int count, double xinc); // PRE xorig 0 fallback

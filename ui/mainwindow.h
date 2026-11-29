@@ -14,6 +14,7 @@ class FramePump;
 class WaveView;
 class ControlDock;
 class HorizBar;
+struct DeviceCaps;
 
 // Main window: link toolbar (port picker, connect, status chip, IDN),
 // central waveform view (frame pump + plot), and a bottom SCPI console
@@ -52,6 +53,7 @@ private slots:
     void onResponse(qint64 cookie, const QString &cmd, const QString &answer);
     void onScpiError(const QString &err);
     void sendManual();
+    void onCaps(const DeviceCaps &caps); // SYST:CAP?: Analysis dock
 
 private:
     void setChipState(const QString &cls, const QString &text);
@@ -88,6 +90,10 @@ private:
     class QStackedWidget *m_stack = nullptr;
     class DmmPanel *m_dmm = nullptr;
     class GenPanel *m_gen = nullptr;
+    class AnalysisPanel *m_analysis = nullptr; // FFT and Bode (right dock)
+    class QDockWidget *m_analysisDock = nullptr;
+    class QAction *m_analysisAct = nullptr;
+    void updateAnalysis(); // poll only online, in scope mode, dock shown
     QComboBox *m_mode = nullptr;
     QString m_meterMode;  // "SCOP" / "DMM" / "GEN", empty = not known yet
     QTimer *m_modeTimer = nullptr; // 2.5 s SYST:MODE? fallback

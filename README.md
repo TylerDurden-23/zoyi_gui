@@ -35,6 +35,11 @@ round trips per frame.
   clipboard.
 - CSV export of the frame on screen (Ctrl+S) or of the whole record.
 - A "clean view" (F11) that shows just the plot, handy for screen recording.
+- An FFT and Bode panel (**... → FFT and Bode**) on firmware that lists `SPEC` or `BODE` in
+  `SYST:CAP?` (the fletto2 test builds; not in upstream OpenOSC yet). The FFT tab shows the
+  meter's own spectrum while the meter shows its FFT view (Analyze → Display → FFT), in dBV
+  with its Pk marker; the Bode tab follows a sweep run on the meter (gain and phase over a
+  log axis, invalid points as gaps).
 
 Keyboard: Space starts or stops, A arms a single capture, C centres the
 trigger point.

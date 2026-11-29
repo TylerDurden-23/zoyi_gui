@@ -1,6 +1,8 @@
 #pragma once
 
 #include <QMetaType>
+#include <QString>
+#include <QStringList>
 
 // Device state model. The frame pump owns it: a full read at connect,
 // then one poll query per frame gap (round-robin), so knob turns on the
@@ -58,7 +60,11 @@ struct DeviceCaps {
     bool poin = false;  // WAV:POIN (screen-window decimation)
     bool stall = false; // SYST:STALl? (fletto2 diagnostics)
     bool boot = false;  // SYST:BOOT?
-    bool cros = false;  // WAV:CROSsing?
+    bool cap = false;   // SYST:CAPabilities? (firmware that lists its data kinds)
+    QString model, fw;  // its MODEL= and FW=
+    QStringList data;   // its DATA= kinds (WAVE, SPEC, BODE, ...)
+    bool spec = false;  // WAV:SPECtrum? (FFT view bins)
+    bool bode = false;  // BODE:STATe? / BODE:DATA?
     bool peak = false;  // WAV:POIN:MODE PEAK (min/max decimation, 0.18.0)
     bool frame = false; // WAV:FRAMe? (batch 11 item 1)
     bool env = false;   // WAV:ENVelope? (whole-record min/max envelope)

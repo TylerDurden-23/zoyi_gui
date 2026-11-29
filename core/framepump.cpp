@@ -143,7 +143,7 @@ void FramePump::start()
     for (int i = 0; i < DeviceState::kPollCount; ++i)
         submitPoll(i, SPoll, false);
     static const char *const kCaps[] = {"WAV:POIN?", "SYST:STAL?", "SYST:BOOT?",
-                                        "WAV:CROS?", "WAV:POIN:MODE?", "WAV:FRAM?",
+                                        "SYST:CAP?", "WAV:POIN:MODE?", "WAV:FRAM?",
                                         "WAV:ENV? 100", "WAV:MEAS?"};
     for (int i = 0; i < 5; ++i)
         m_client->submit(QLatin1String(kCaps[i]), cookie(SCap, i), true, false, true);
@@ -369,6 +369,19 @@ void FramePump::kickCycle()
         m_client->submit(QStringLiteral("WAV:SEQ?"), cookie(SSeq, 0), true, false, true);
 }
 
+void FramePump::capsDone()
+{
+    m_caps.done = true;
+    emit info(QStringLiteral(". caps: POIN %1, STALl %2, BOOT %3, PEAK %4, FRAMe %5, ENV %6, MEAS %7, CAP %8")
+                  .arg(m_caps.poin ? "yes" : "no", m_caps.stall ? "yes" : "no",
+                       m_caps.boot ? "yes" : "no", m_caps.peak ? "yes" : "no",
+                       m_caps.frame ? "yes" : "no", m_caps.env ? "yes" : "no",
+                       m_caps.meas ? "yes" : "no",
+                       m_caps.cap ? m_caps.model + QLatin1Char(' ') + m_caps.data.join(QLatin1Char(' '))
+                                  : QStringLiteral("no")));
+    emit capsKnown(m_caps);
+}
+
 void FramePump::request(int tag, const QString &cmd, bool raw)
 {
     if (!m_client)
@@ -431,25 +444,35 @@ void FramePump::onText(qint64 cookieV, const QString &cmd, const QString &answer
         return;
     }
     if (step == SCap) {
-        const bool have = !answer.trimmed().startsWith(QLatin1String("NAN"));
-        bool *flags[] = {&m_caps.poin, &m_caps.stall, &m_caps.boot, &m_caps.cros,
+        // An unknown query answers exactly NAN; WAV:MEAS? can start with a NAN field.
+        const bool have = answer.trimmed() != QLatin1String("NAN");
+        bool *flags[] = {&m_caps.poin, &m_caps.stall, &m_caps.boot, &m_caps.cap,
                          &m_caps.peak, nullptr, nullptr, &m_caps.meas};
         if (ch >= 0 && ch < 8 && flags[ch])
             *flags[ch] = have;
+        if (ch == 3 && have) {
+            // "KEY=value,..."; DATA lists the kinds separated by ';'. Unknown keys are ignored.
+            for (const QString &field : answer.trimmed().split(QLatin1Char(','))) {
+                const int eq = field.indexOf(QLatin1Char('='));
+                const QString key = field.left(eq), value = field.mid(eq + 1);
+                if (key == QLatin1String("MODEL"))
+                    m_caps.model = value;
+                else if (key == QLatin1String("FW"))
+                    m_caps.fw = value;
+                else if (key == QLatin1String("DATA"))
+                    m_caps.data = value.split(QLatin1Char(';'), Qt::SkipEmptyParts);
+            }
+            m_caps.spec = m_caps.data.contains(QLatin1String("SPEC"));
+            m_caps.bode = m_caps.data.contains(QLatin1String("BODE"));
+        }
         if (++m_capGot == 8) {
-            m_caps.done = true;
-            emit info(QStringLiteral(". caps: POIN %1, STALl %2, BOOT %3, CROS %4, PEAK %5, FRAMe %6, ENV %7, MEAS %8")
-                          .arg(m_caps.poin ? "yes" : "no", m_caps.stall ? "yes" : "no",
-                               m_caps.boot ? "yes" : "no", m_caps.cros ? "yes" : "no",
-                               m_caps.peak ? "yes" : "no", m_caps.frame ? "yes" : "no",
-                               m_caps.env ? "yes" : "no", m_caps.meas ? "yes" : "no"));
-            emit capsKnown(m_caps);
+            capsDone();
         }
         return;
     }
     if (step == CMeas) {
         const QString trimmed = answer.trimmed();
-        if (trimmed.isEmpty() || trimmed.startsWith(QLatin1String("NAN")))
+        if (trimmed.isEmpty() || trimmed == QLatin1String("NAN")) // Unknown NAN fields are per value.
             return;
         const QStringList f = trimmed.split(QLatin1Char(','));
         if (f.size() < meas::Count + 2 || ch < 1 || ch > 2)
@@ -791,13 +814,7 @@ void FramePump::onRaw(qint64 cookieV, const QString &cmd, const QByteArray &data
         else if (idx == 6)
             m_caps.env = !data.isEmpty();
         if (++m_capGot == 8) {
-            m_caps.done = true;
-            emit info(QStringLiteral(". caps: POIN %1, STALl %2, BOOT %3, CROS %4, PEAK %5, FRAMe %6, ENV %7, MEAS %8")
-                          .arg(m_caps.poin ? "yes" : "no", m_caps.stall ? "yes" : "no",
-                               m_caps.boot ? "yes" : "no", m_caps.cros ? "yes" : "no",
-                               m_caps.peak ? "yes" : "no", m_caps.frame ? "yes" : "no",
-                               m_caps.env ? "yes" : "no", m_caps.meas ? "yes" : "no"));
-            emit capsKnown(m_caps);
+            capsDone();
         }
         return;
     }

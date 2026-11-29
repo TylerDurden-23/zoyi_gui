@@ -6,6 +6,7 @@
 #include "controldock.h"
 #include "dmmpanel.h"
 #include "genpanel.h"
+#include "analysispanel.h"
 #include "measbar.h"
 #include "overview.h"
 #include "waveview.h"
@@ -126,6 +127,10 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, QWidget *parent)
         m_saveMenu->addAction(tr("Shown frame (CSV)..."), this, [this] { saveCsv(false); });
         m_saveMenu->addAction(tr("Whole record (CSV)..."), this, [this] { saveCsv(true); });
         m_deviceAct = menu->addAction(tr("Device..."), this, &MainWindow::showDeviceInfo);
+        m_analysisAct = menu->addAction(tr("FFT and Bode"));
+        m_analysisAct->setCheckable(true);
+        m_analysisAct->setEnabled(false);
+        m_analysisAct->setToolTip(tr("Spectrum and Bode sweep from the meter (OpenOSC with SYST:CAP?)"));
         menu->addSeparator();
         m_autoReAct = menu->addAction(tr("Auto-reconnect"));
         m_autoReAct->setCheckable(true);
@@ -256,6 +261,22 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, QWidget *parent)
     left->setWidget(leftScroll);
     addDockWidget(Qt::LeftDockWidgetArea, left);
 
+    // --- Right dock: FFT and Bode from the meter -------
+    m_analysis = new AnalysisPanel(this);
+    m_analysisDock = new QDockWidget(tr("FFT and Bode"), this);
+    m_analysisDock->setObjectName(QStringLiteral("analysisDock"));
+    m_analysisDock->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea | Qt::BottomDockWidgetArea);
+    m_analysisDock->setWidget(m_analysis);
+    addDockWidget(Qt::RightDockWidgetArea, m_analysisDock);
+    m_analysisDock->hide();
+    connect(m_analysis, &AnalysisPanel::wantRequest, this, &MainWindow::wantRequest);
+    connect(m_analysisAct, &QAction::toggled, m_analysisDock, &QDockWidget::setVisible);
+    connect(m_analysisDock, &QDockWidget::visibilityChanged, this, [this](bool) {
+        const QSignalBlocker b(m_analysisAct);
+        m_analysisAct->setChecked(m_analysisDock->isVisible());
+        updateAnalysis();
+    });
+
     // --- Status bar -----------------------------------
     auto *sb = new QStatusBar(this);
     sb->setObjectName(QStringLiteral("status"));
@@ -352,6 +373,7 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, QWidget *parent)
     connect(this, &MainWindow::wantRequest, m_pump, &FramePump::request);
     connect(this, &MainWindow::wantSet, m_pump, &FramePump::sendCommand);
     connect(m_pump, &FramePump::reply, this, &MainWindow::onPumpReply);
+    connect(m_pump, &FramePump::capsKnown, this, &MainWindow::onCaps);
     auto *shotKey = new QShortcut(QKeySequence(QStringLiteral("Ctrl+P")), this);
     connect(shotKey, &QShortcut::activated, this, [this] {
         if (m_shotAct->isEnabled())
@@ -600,6 +622,7 @@ void MainWindow::onClosed()
     m_meterMode.clear();
     m_dmm->setActive(false);
     m_gen->setActive(false);
+    updateAnalysis();
     if (!m_userClose && m_autoReAct->isChecked() && !m_lastPort.isEmpty())
         m_reTimer->start();
     m_controls->setOnline(false);
@@ -706,6 +729,8 @@ void MainWindow::onPumpReply(int tag, const QString &text, const QByteArray &raw
         m_dmm->onReply(tag, text);
     } else if (tag >= GenPanel::kTagFirst && tag <= GenPanel::kTagLast) {
         m_gen->onReply(tag, text);
+    } else if (tag >= AnalysisPanel::kTagFirst && tag <= AnalysisPanel::kTagLast) {
+        m_analysis->onReply(tag, text, raw);
     } else if (tag >= 60 && tag < 60 + m_infoVals.size()) {
         // ", " so the label can wrap the long comma lists (PERF, BOOT).
         QString t = text;
@@ -715,6 +740,23 @@ void MainWindow::onPumpReply(int tag, const QString &text, const QByteArray &raw
             m_info->adjustSize(); // grow for the wrapped lines
 
     }
+}
+
+void MainWindow::onCaps(const DeviceCaps &caps)
+{
+    m_analysis->setAvailable(caps.spec, caps.bode);
+    m_analysisAct->setEnabled(caps.spec || caps.bode);
+    if (caps.cap)
+        statusBar()->showMessage(tr("%1, OpenOSC %2").arg(caps.model, caps.fw), 6000);
+    updateAnalysis();
+}
+
+void MainWindow::updateAnalysis()
+{
+    if (!m_analysis)
+        return;
+    m_analysis->setActive(m_online && m_meterMode == QLatin1String("SCOP") && m_analysisDock->isVisible()
+                          && m_analysisAct->isEnabled());
 }
 
 void MainWindow::setMeterMode(const QString &mode)
@@ -744,6 +786,7 @@ void MainWindow::setMeterMode(const QString &mode)
     m_dmm->setActive(mode == QLatin1String("DMM"));
     m_gen->setActive(mode == QLatin1String("GEN"));
     m_stack->setCurrentIndex(scope ? 0 : mode == QLatin1String("DMM") ? 1 : 2);
+    updateAnalysis();
     if (scope) {
         emit wantPumpStart();
     } else {
