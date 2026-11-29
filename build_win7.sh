@@ -7,6 +7,8 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 : "${QT_DIR:?set QT_DIR to the Qt 5.15 mingw81_64 folder}"
+# A D:\... path breaks PATH (the colon) in Git Bash.
+command -v cygpath >/dev/null && QT_DIR=$(cygpath -u "$QT_DIR")
 
 BUILD=build/win7
 OUT=$BUILD/zoyi_gui-win7
