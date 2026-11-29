@@ -319,16 +319,31 @@ AnalysisPanel::AnalysisPanel(QWidget *parent)
 
 void AnalysisPanel::setAvailable(bool spec, bool bode)
 {
+    const bool changed = spec != m_spec || bode != m_bode;
     m_spec = spec;
     m_bode = bode;
     m_tabs->setTabEnabled(0, spec);
     m_tabs->setTabEnabled(1, bode);
-    // Qt moves off a disabled current tab: FFT first whenever it is there.
-    m_tabs->setCurrentIndex(spec || !bode ? 0 : 1);
-    if (!spec)
-        m_fftInfo->setText(tr("This firmware has no WAV:SPEC?"));
-    if (!bode)
-        m_bodeInfo->setText(tr("This firmware has no BODE:DATA?"));
+    // Qt moves off a disabled current tab: FFT first when the set changed, else the user's tab.
+    if (changed || !m_tabs->isTabEnabled(m_tabs->currentIndex()))
+        m_tabs->setCurrentIndex(spec || !bode ? 0 : 1);
+    m_fftInfo->setText(spec ? QString() : tr("This firmware has no WAV:SPEC?"));
+    m_bodeInfo->setText(bode ? QString() : tr("This firmware has no BODE:DATA?"));
+}
+
+void AnalysisPanel::reset()
+{
+    setActive(false);
+    m_specSent.invalidate();
+    m_statSent.invalidate();
+    m_dataSent.invalidate();
+    m_bodeHave.clear();
+    m_bodeBad = 0;
+    m_specEmpty = 0;
+    m_fft->setTraces({});
+    m_fft->setMarker(qQNaN(), QString());
+    m_gain->setTraces({});
+    setAvailable(false, false);
 }
 
 void AnalysisPanel::setActive(bool on)
@@ -336,9 +351,11 @@ void AnalysisPanel::setActive(bool on)
     if (on == m_active)
         return;
     m_active = on;
-    // Answers still due arrive later and are dropped by the busy flags' reset only
-    // after they land: keep the flags, a stale answer just clears them.
     if (on) {
+        // Answers lost while inactive (resync, a closed link) must not block the first poll.
+        m_specSent.invalidate();
+        m_statSent.invalidate();
+        m_dataSent.invalidate();
         m_tick = 0;
         m_timer->start();
         tick();
@@ -352,11 +369,12 @@ void AnalysisPanel::tick()
     if (!m_active)
         return;
     ++m_tick;
-    if (m_tabs->currentIndex() == 0 && m_spec && !m_specBusy) {
-        m_specBusy = true;
+    if (m_tabs->currentIndex() == 0 && m_spec && !busy(m_specSent)) {
+        m_specSent.start();
         emit wantRequest(TSpec, QStringLiteral("WAV:SPEC?"), true);
-    } else if (m_tabs->currentIndex() == 1 && m_bode && !m_statBusy && !m_dataBusy && m_tick % 2 == 0) {
-        m_statBusy = true;
+    } else if (m_tabs->currentIndex() == 1 && m_bode && !busy(m_statSent) && !busy(m_dataSent)
+               && m_tick % 2 == 0) {
+        m_statSent.start();
         emit wantRequest(TBodeStat, QStringLiteral("BODE:STAT?"), false);
     }
 }
@@ -364,10 +382,10 @@ void AnalysisPanel::tick()
 void AnalysisPanel::onReply(int tag, const QString &text, const QByteArray &raw)
 {
     if (tag == TSpec) {
-        m_specBusy = false;
+        m_specSent.invalidate();
         showSpectrum(raw);
     } else if (tag == TBodeStat) {
-        m_statBusy = false;
+        m_statSent.invalidate();
         // "STATE,points,measured,sweep"
         const QStringList f = text.split(QLatin1Char(','));
         if (f.size() < 4) {
@@ -375,15 +393,17 @@ void AnalysisPanel::onReply(int tag, const QString &text, const QByteArray &raw)
             return;
         }
         const QString key = f[3] + QLatin1Char(',') + f[2];
-        m_bodeInfo->setText(tr("<b>%1</b> &nbsp; %2 of %3 points &nbsp; sweep %4")
-                                .arg(f[0].toHtmlEscaped(), f[2], f[1], f[3]));
+        QString line = tr("<b>%1</b> &nbsp; %2 of %3 points &nbsp; sweep %4")
+                           .arg(f[0].toHtmlEscaped(), f[2].toHtmlEscaped(), f[1].toHtmlEscaped(), f[3].toHtmlEscaped());
+        if (m_bodeBad && key == m_bodeHave)
+            line += tr(" &nbsp; %1 invalid (gaps)").arg(m_bodeBad);
+        m_bodeInfo->setText(line);
         if (f[3] != QLatin1String("0") && key != m_bodeHave && m_active) {
-            m_dataBusy = true;
-            m_bodeKey = key;
+            m_dataSent.start();
             emit wantRequest(TBodeData, QStringLiteral("BODE:DATA?"), true);
         }
     } else if (tag == TBodeData) {
-        m_dataBusy = false;
+        m_dataSent.invalidate();
         showBode(raw);
     }
 }
@@ -394,14 +414,18 @@ void AnalysisPanel::showSpectrum(const QByteArray &raw)
     QByteArray body;
     // rev,CHANn,bins,binHz,peakHz,voltsPerCode,window,averaged
     if (raw.isEmpty() || !splitTable(raw, h, body) || h.size() < 8) {
-        m_fft->setTraces({});
-        m_fft->setMarker(qQNaN(), QString());
-        m_fftInfo->setText(tr("No spectrum: the meter is not showing its FFT view"));
+        // NAN also while the meter's VIEW/MEAS workspace is busy (-200): clear only when it lasts.
+        if (++m_specEmpty >= 3) {
+            m_fft->setTraces({});
+            m_fft->setMarker(qQNaN(), QString());
+            m_fftInfo->setText(tr("No spectrum: the meter is not showing its FFT view"));
+        }
         return;
     }
+    m_specEmpty = 0;
     const int bins = h[2].toInt();
     const double binHz = h[3].toDouble(), vpc = h[5].toDouble();
-    if (bins < 2 || body.size() < bins * 4 || !(binHz > 0)) {
+    if (bins < 2 || bins > body.size() / 4 || !(binHz > 0)) {
         m_fftInfo->setText(tr("Spectrum block too short"));
         return;
     }
@@ -452,12 +476,15 @@ void AnalysisPanel::showBode(const QByteArray &raw)
     phase.rightAxis = true;
     const int n = body.size() / 16;
     int bad = 0;
+    // A sweep restarted mid-block pads it with zero rows: no frequency, left out.
     for (int i = 0; i < n; ++i) {
         const char *p = body.constData() + 16 * i;
         quint32 flags;
         std::memcpy(&flags, p + 12, 4);
         flags = qFromLittleEndian(flags);
         const double f = leFloat(p);
+        if (!(f > 0))
+            continue;
         const bool valid = !(flags & Invalid);
         bad += !valid;
         gain.x << f;
@@ -466,7 +493,6 @@ void AnalysisPanel::showBode(const QByteArray &raw)
         phase.y << (valid && !(flags & WeakCh2) ? double(leFloat(p + 8)) : qQNaN());
     }
     m_bodeHave = h[3] + QLatin1Char(',') + h[2];
+    m_bodeBad = bad;
     m_gain->setTraces({gain, phase});
-    if (bad)
-        m_bodeInfo->setText(m_bodeInfo->text() + tr(" &nbsp; %1 invalid (gaps)").arg(bad));
 }

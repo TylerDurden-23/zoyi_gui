@@ -271,7 +271,8 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, QWidget *parent)
     m_analysisDock->hide();
     connect(m_analysis, &AnalysisPanel::wantRequest, this, &MainWindow::wantRequest);
     connect(m_analysisAct, &QAction::toggled, m_analysisDock, &QDockWidget::setVisible);
-    connect(m_analysisDock, &QDockWidget::visibilityChanged, this, [this](bool) {
+    connect(m_analysisDock, &QDockWidget::visibilityChanged, this, [this](bool shown) {
+        m_analysisShown = shown;
         const QSignalBlocker b(m_analysisAct);
         m_analysisAct->setChecked(m_analysisDock->isVisible());
         updateAnalysis();
@@ -622,7 +623,9 @@ void MainWindow::onClosed()
     m_meterMode.clear();
     m_dmm->setActive(false);
     m_gen->setActive(false);
-    updateAnalysis();
+    m_analysis->reset();
+    m_analysisAct->setEnabled(false);
+    m_capsShown.clear();
     if (!m_userClose && m_autoReAct->isChecked() && !m_lastPort.isEmpty())
         m_reTimer->start();
     m_controls->setOnline(false);
@@ -746,8 +749,10 @@ void MainWindow::onCaps(const DeviceCaps &caps)
 {
     m_analysis->setAvailable(caps.spec, caps.bode);
     m_analysisAct->setEnabled(caps.spec || caps.bode);
-    if (caps.cap)
+    if (caps.cap && caps.model + caps.fw != m_capsShown) {
+        m_capsShown = caps.model + caps.fw;
         statusBar()->showMessage(tr("%1, OpenOSC %2").arg(caps.model, caps.fw), 6000);
+    }
     updateAnalysis();
 }
 
@@ -755,7 +760,7 @@ void MainWindow::updateAnalysis()
 {
     if (!m_analysis)
         return;
-    m_analysis->setActive(m_online && m_meterMode == QLatin1String("SCOP") && m_analysisDock->isVisible()
+    m_analysis->setActive(m_online && m_meterMode == QLatin1String("SCOP") && m_analysisShown
                           && m_analysisAct->isEnabled());
 }
 

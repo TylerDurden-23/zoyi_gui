@@ -93,6 +93,8 @@ private:
     class AnalysisPanel *m_analysis = nullptr; // FFT and Bode (right dock)
     class QDockWidget *m_analysisDock = nullptr;
     class QAction *m_analysisAct = nullptr;
+    bool m_analysisShown = false; // its dock on screen (not tabbed away)
+    QString m_capsShown;          // model + firmware announced this link
     void updateAnalysis(); // poll only online, in scope mode, dock shown
     QComboBox *m_mode = nullptr;
     QString m_meterMode;  // "SCOP" / "DMM" / "GEN", empty = not known yet

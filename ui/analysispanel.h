@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QColor>
+#include <QElapsedTimer>
 #include <QVector>
 #include <QWidget>
 
@@ -57,6 +58,7 @@ public:
 
     void setAvailable(bool spec, bool bode); // from SYST:CAP?
     void setActive(bool on);                 // connected, scope mode, dock shown
+    void reset();                            // link closed: no data, nothing available
     void onReply(int tag, const QString &text, const QByteArray &raw);
 
 signals:
@@ -68,9 +70,14 @@ private:
     void showSpectrum(const QByteArray &raw);
     void showBode(const QByteArray &raw);
     bool m_spec = false, m_bode = false, m_active = false;
-    bool m_specBusy = false, m_statBusy = false, m_dataBusy = false;
-    QString m_bodeKey;  // "sweep,measured" of the last BODE:DATA? asked
-    QString m_bodeHave; // ... and of the one shown
+    // A request is outstanding while its clock runs and is under kBusyMs: a reply lost to a
+    // timeout or resync must not stop the polling.
+    static constexpr int kBusyMs = 3000;
+    static bool busy(const QElapsedTimer &t) { return t.isValid() && t.elapsed() < kBusyMs; }
+    QElapsedTimer m_specSent, m_statSent, m_dataSent;
+    QString m_bodeHave; // "sweep,measured" of the points shown
+    int m_bodeBad = 0;  // their invalid points
+    int m_specEmpty = 0; // empty WAV:SPEC? answers in a row
     QTabWidget *m_tabs = nullptr;
     AnalysisPlot *m_fft = nullptr, *m_gain = nullptr;
     QLabel *m_fftInfo = nullptr, *m_bodeInfo = nullptr;
