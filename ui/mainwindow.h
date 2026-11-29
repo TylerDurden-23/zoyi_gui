@@ -35,6 +35,7 @@ signals:
     void wantRunStop(bool run);
     void wantArm();
     void wantRequest(int tag, const QString &cmd, bool raw); // FramePump::request
+    void wantLatestRequest(int tag, const QString &cmd, bool raw, const QString &key); // ... requestLatest
     void wantSet(const QString &cmd);                       // FramePump::sendCommand
     void wantPumpStart(); // 5: the scope pump runs only in SCOP mode
 
@@ -99,6 +100,8 @@ private:
     QComboBox *m_mode = nullptr;
     QString m_meterMode;  // "SCOP" / "DMM" / "GEN", empty = not known yet
     QTimer *m_modeTimer = nullptr; // 2.5 s SYST:MODE? fallback
+    QTimer *m_capTimer = nullptr;  // SYST:CAP? retry until it answers
+    int m_capTries = 0;
     bool m_clean = false;          // Clean view active
     QByteArray m_normalState;      // dock layout saved before Clean/DMM/GEN hide
     class QDockWidget *m_leftDock = nullptr;

@@ -70,5 +70,25 @@ struct DeviceCaps {
     bool env = false;   // WAV:ENVelope? (whole-record min/max envelope)
     bool meas = false;  // WAV:MEASure? (firmware readouts for decimated windows)
     bool done = false;
+    // SYST:CAP? "KEY=value,..." (DATA: kinds separated by ';'); unknown keys are ignored.
+    void parseCap(const QString &answer)
+    {
+        const QString t = answer.trimmed();
+        cap = !t.isEmpty() && t != QLatin1String("NAN");
+        if (!cap)
+            return;
+        for (const QString &field : t.split(QLatin1Char(','))) {
+            const int eq = field.indexOf(QLatin1Char('='));
+            const QString key = field.left(eq), value = field.mid(eq + 1);
+            if (key == QLatin1String("MODEL"))
+                model = value;
+            else if (key == QLatin1String("FW"))
+                fw = value;
+            else if (key == QLatin1String("DATA"))
+                data = value.split(QLatin1Char(';'), Qt::SkipEmptyParts);
+        }
+        spec = data.contains(QLatin1String("SPEC"));
+        bode = data.contains(QLatin1String("BODE"));
+    }
 };
 Q_DECLARE_METATYPE(DeviceCaps)

@@ -21,6 +21,12 @@ ScpiClient::ScpiClient(QObject *parent)
     connect(&m_resyncTimer, &QTimer::timeout, this, [this] {
         if (!m_resync || !m_port.isOpen())
             return;
+        // Two silent probes (6 s): the meter went away without the port saying so
+        // (Windows 7 keeps a dead CDC port open). Close, so auto-reconnect finds it again.
+        if (++m_resyncSilent >= 2) {
+            linkLost(tr("no answer from the meter"));
+            return;
+        }
         emit traffic(QStringLiteral("! resync: no marker, probing again"));
         sendResyncProbe();
     });
@@ -98,21 +104,36 @@ void ScpiClient::onError(QSerialPort::SerialPortError error)
         return;
     if (!m_port.isOpen())
         return; // open() failures are reported by openPort() itself
-    emit traffic(QStringLiteral("! port error: %1").arg(m_port.errorString()));
-    if (error == QSerialPort::ResourceError) {
-        // Device is gone - tear the link down.
-        m_timer.stop();
-        m_dtrTimer.stop();
-        m_resyncTimer.stop();
-        m_resync = false;
-        m_queue.clear();
-        m_pumpQ.clear();
-        m_inflight.clear();
-        m_rx.clear();
-        m_port.close();
-        emit failed(m_port.errorString());
-        emit closed();
+    // A device that went away can report a burst of other errors instead of ResourceError.
+    if (!m_errorClock.isValid() || m_errorClock.elapsed() > 1000) {
+        m_errorClock.start();
+        m_errorBurst = 0;
     }
+    if (++m_errorBurst <= 3)
+        emit traffic(QStringLiteral("! port error: %1").arg(m_port.errorString()));
+    if (error == QSerialPort::ResourceError || m_errorBurst >= 5)
+        linkLost(m_port.errorString());
+}
+
+void ScpiClient::linkLost(const QString &why)
+{
+    // No m_port.clear(): on a dead port it errors again inside this error handler (crash).
+    if (m_losing || !m_port.isOpen())
+        return;
+    m_losing = true;
+    m_timer.stop();
+    m_dtrTimer.stop();
+    m_resyncTimer.stop();
+    m_resync = false;
+    m_queue.clear();
+    m_pumpQ.clear();
+    m_inflight.clear();
+    m_rx.clear();
+    m_port.close();
+    m_losing = false;
+    emit traffic(QStringLiteral("! link lost: %1").arg(why));
+    emit failed(why);
+    emit closed();
 }
 
 // UI lane: alone on the wire. In the pump lane a query the meter never
@@ -363,6 +384,7 @@ void ScpiClient::desyncResync(const QString &cmd, const char *why)
 void ScpiClient::startResync()
 {
     m_resync = true;
+    m_resyncSilent = 0;
     emit traffic(QStringLiteral(". resync: holding the queues until the link is clean"));
     sendResyncProbe();
 }

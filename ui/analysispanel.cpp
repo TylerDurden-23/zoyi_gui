@@ -371,6 +371,9 @@ void AnalysisPanel::setActive(bool on)
         return;
     m_active = on;
     if (on) {
+        // Replies lost while inactive must not hold the first poll; late ones still fail the tag check.
+        for (auto &r : m_req)
+            r.tag = -1;
         m_specEmpty = 0;
         m_tick = 0;
         m_timer->start();
@@ -387,7 +390,8 @@ void AnalysisPanel::send(Kind k, const QString &cmd, bool raw)
     r.tag = kRange[k][0] + r.next;
     r.next = (r.next + 1) % span;
     r.sent.start();
-    emit wantRequest(r.tag, cmd, raw);
+    static const char *const Keys[KindCount] = {"an:spec", "an:stat", "an:data"};
+    emit wantRequest(r.tag, cmd, raw, QLatin1String(Keys[k]));
 }
 
 void AnalysisPanel::tick()
@@ -423,7 +427,7 @@ void AnalysisPanel::onReply(int tag, const QString &text, const QByteArray &raw)
         QString line = tr("<b>%1</b> &nbsp; %2 of %3 points &nbsp; sweep %4")
                            .arg(f[0].toHtmlEscaped(), f[2].toHtmlEscaped(), f[1].toHtmlEscaped(), f[3].toHtmlEscaped());
         if (m_bodeBad && f[3] == m_bodeGen)
-            line += tr(" &nbsp; %1 invalid (gaps)").arg(m_bodeBad);
+            line += tr(" &nbsp; %1 invalid of the %2 shown (gaps)").arg(m_bodeBad).arg(m_bodeHave.section(QLatin1Char(','), 1));
         m_bodeInfo->setText(line);
         if (f[3] != QLatin1String("0") && key != m_bodeHave && m_active && !outstanding(KData))
             send(KData, QStringLiteral("BODE:DATA?"), true);

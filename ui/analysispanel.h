@@ -62,11 +62,14 @@ public:
     void onReply(int tag, const QString &text, const QByteArray &raw);
 
 signals:
-    void wantRequest(int tag, const QString &cmd, bool raw);
+    void wantRequest(int tag, const QString &cmd, bool raw, const QString &key); // FramePump::requestLatest
 
 private:
     enum Kind { KSpec, KStat, KData, KindCount };
     static constexpr int kRange[KindCount][2] = {{100, 139}, {140, 169}, {170, 199}};
+    static_assert(kRange[0][0] == kTagFirst && kRange[KindCount - 1][1] == kTagLast && kTagLast <= 255,
+                  "tags fit FramePump::request's 8 bits and MainWindow's routing range");
+    static_assert(kRange[1][0] == kRange[0][1] + 1 && kRange[2][0] == kRange[1][1] + 1, "contiguous ranges");
     // One outstanding request a kind: its tag, sent at most kBusyMs ago (a reply lost to a
     // timeout or resync must not stop the polling; its late reply no longer matches).
     static constexpr int kBusyMs = 3000;

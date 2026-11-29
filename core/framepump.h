@@ -149,6 +149,8 @@ public slots:
     // sendCommand() is a set with the usual SYST:ERR? check (console).
     void request(int tag, const QString &cmd, bool raw);
     void sendCommand(const QString &cmd);
+    // request() that first drops a queued task with the same key (polling panels).
+    void requestLatest(int tag, const QString &cmd, bool raw, const QString &key);
 
 private slots:
     void kickCycle();            // begin the next SNAP cycle (also the retry path)

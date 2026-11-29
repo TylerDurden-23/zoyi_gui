@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QElapsedTimer>
 #include <QObject>
 #include <QSerialPort>
 #include <QTimer>
@@ -105,6 +106,7 @@ private:
     void desyncResync(const QString &cmd, const char *why); // reply of the wrong shape
     void sendResyncProbe();
     bool scanResync(); // true: the marker came in, the link is clean
+    void linkLost(const QString &why); // close and report: auto-reconnect takes over
     // A quiet (pump) query answered NAN: the meter queued an error for it
     // (-222 out-of-record range, -230 no data yet). Drain it at once, so it
     // is logged as a pump note and never blamed on the next user command.
@@ -119,6 +121,10 @@ private:
     bool m_resync = false;
     int m_resyncTok = 170; // cycles 171..254, unlikely as a stale reply
     int m_resyncHits = 0;  // consecutive "<tok>" lines seen
+    int m_resyncSilent = 0; // probes of this resync that got no marker
+    QElapsedTimer m_errorClock; // port errors within the last second
+    int m_errorBurst = 0;
+    bool m_losing = false; // linkLost running (close can raise errors)
     std::deque<Task> m_queue;    // UI lane: user commands, error checks
     std::deque<Task> m_pumpQ;    // pump lane: acquisition traffic
     QByteArray m_rx;

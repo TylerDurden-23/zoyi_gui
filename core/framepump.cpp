@@ -391,6 +391,14 @@ void FramePump::request(int tag, const QString &cmd, bool raw)
                      QString(), true);
 }
 
+void FramePump::requestLatest(int tag, const QString &cmd, bool raw, const QString &key)
+{
+    if (!m_client)
+        return;
+    m_client->dropQueued(key); // a copy still waiting is replaced, never doubled
+    m_client->submit(cmd, (qint64(1) << 40) | (SUser << 8) | (tag & 0xff), true, raw, true, key, true);
+}
+
 void FramePump::sendCommand(const QString &cmd)
 {
     if (!m_client)
@@ -450,21 +458,8 @@ void FramePump::onText(qint64 cookieV, const QString &cmd, const QString &answer
                          &m_caps.peak, nullptr, nullptr, &m_caps.meas};
         if (ch >= 0 && ch < 8 && flags[ch])
             *flags[ch] = have;
-        if (ch == 3 && have) {
-            // "KEY=value,..."; DATA lists the kinds separated by ';'. Unknown keys are ignored.
-            for (const QString &field : answer.trimmed().split(QLatin1Char(','))) {
-                const int eq = field.indexOf(QLatin1Char('='));
-                const QString key = field.left(eq), value = field.mid(eq + 1);
-                if (key == QLatin1String("MODEL"))
-                    m_caps.model = value;
-                else if (key == QLatin1String("FW"))
-                    m_caps.fw = value;
-                else if (key == QLatin1String("DATA"))
-                    m_caps.data = value.split(QLatin1Char(';'), Qt::SkipEmptyParts);
-            }
-            m_caps.spec = m_caps.data.contains(QLatin1String("SPEC"));
-            m_caps.bode = m_caps.data.contains(QLatin1String("BODE"));
-        }
+        if (ch == 3)
+            m_caps.parseCap(answer);
         if (++m_capGot == 8) {
             capsDone();
         }

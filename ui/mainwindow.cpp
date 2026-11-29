@@ -2,6 +2,7 @@
 #include "theme.h"
 
 #include "core/framepump.h"
+#include "core/version.h"
 #include "core/scpiclient.h"
 #include "controldock.h"
 #include "dmmpanel.h"
@@ -68,7 +69,7 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, QWidget *parent)
     : QMainWindow(parent)
     , m_verbose(verbose)
 {
-    setWindowTitle(tr("ZOYI ZT703S / ZT706S"));
+    setWindowTitle(tr("ZOYI ZT703S / ZT706S - zoyi_gui %1").arg(QLatin1String(ZOYI_GUI_VERSION)));
     resize(1440, 900);
 
     // --- Toolbar --------------------------------------
@@ -153,6 +154,16 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, QWidget *parent)
                                      .arg(m_mode->itemText(i)),
                                  6000);
         emit wantSet(QStringLiteral("SYST:MODE %1").arg(want));
+        // The meter restarts its USB link for the new mode. Not every OS reports the old
+        // port as gone (Windows 7 keeps it open), so close it here and let Reconnect find
+        // the new one; it reads SYST:MODE? and picks the page.
+        QTimer::singleShot(800, this, [this] {
+            if (!m_online)
+                return;
+            emit wantClose();
+            if (m_autoReAct->isChecked())
+                m_reTimer->start();
+        });
     });
     tlay->insertWidget(1, m_mode);
     for (QPushButton *b : {m_run, m_arm, m_center, m_force, m_autoscale})
@@ -269,7 +280,7 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, QWidget *parent)
     m_analysisDock->setWidget(m_analysis);
     addDockWidget(Qt::RightDockWidgetArea, m_analysisDock);
     m_analysisDock->hide();
-    connect(m_analysis, &AnalysisPanel::wantRequest, this, &MainWindow::wantRequest);
+    connect(m_analysis, &AnalysisPanel::wantRequest, this, &MainWindow::wantLatestRequest);
     connect(m_analysisAct, &QAction::toggled, m_analysisDock, &QDockWidget::setVisible);
     connect(m_analysisDock, &QDockWidget::visibilityChanged, this, [this](bool shown) {
         m_analysisShown = shown;
@@ -291,6 +302,10 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, QWidget *parent)
     m_statCore->setToolTip(tr("Meter processor clock (USB capture requires the high-speed clock profile)"));
     for (QLabel *l : {m_statLed, m_statTrig, m_statAcq, m_statCore})
         sb->addWidget(l);
+    auto *appVersion = new QLabel(QStringLiteral("zoyi_gui %1").arg(QLatin1String(ZOYI_GUI_VERSION)), sb);
+    appVersion->setToolTip(tr("Version of this app"));
+    appVersion->setStyleSheet(QStringLiteral("color:#64748b"));
+    sb->addPermanentWidget(appVersion);
     sb->addPermanentWidget(m_link);
     setStatusBar(sb);
     m_statLed->setText(QStringLiteral("<span style=\"color:#64748b\">&#9679;</span>"));
@@ -372,6 +387,7 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, QWidget *parent)
     connect(m_pump, &FramePump::info, this, &MainWindow::onTraffic);
     // One-off requests and sets from the UI (screenshot, remote, ...).
     connect(this, &MainWindow::wantRequest, m_pump, &FramePump::request);
+    connect(this, &MainWindow::wantLatestRequest, m_pump, &FramePump::requestLatest);
     connect(this, &MainWindow::wantSet, m_pump, &FramePump::sendCommand);
     connect(m_pump, &FramePump::reply, this, &MainWindow::onPumpReply);
     connect(m_pump, &FramePump::capsKnown, this, &MainWindow::onCaps);
@@ -408,6 +424,15 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, QWidget *parent)
         if (m_leftDock)
             m_leftDock->setVisible(!clean && (m_meterMode.isEmpty() || m_meterMode == QLatin1String("SCOP")));
     };
+    m_capTimer = new QTimer(this);
+    m_capTimer->setInterval(3000);
+    connect(m_capTimer, &QTimer::timeout, this, [this] {
+        if (!m_online || ++m_capTries > 5) {
+            m_capTimer->stop();
+            return;
+        }
+        emit wantRequest(4, QStringLiteral("SYST:CAP?"), false);
+    });
     m_modeTimer = new QTimer(this);
     m_modeTimer->setSingleShot(true);
     connect(m_modeTimer, &QTimer::timeout, this, [this] {
@@ -595,8 +620,11 @@ void MainWindow::onOpened(const QString &port)
     m_meterMode.clear();
     emit wantRequest(3, QStringLiteral("SYST:MODE?"), false);
     m_modeTimer->start(2500);
-    // 4: what the firmware serves, in any mode (the pump probes it only in scope mode).
+    // 4: what the firmware serves, in any mode (the pump probes it only in scope mode);
+    // asked again every 3 s until it answers (a reply lost in the connect burst).
+    m_capTries = 0;
     emit wantRequest(4, QStringLiteral("SYST:CAP?"), false);
+    m_capTimer->start();
 }
 
 void MainWindow::onClosed()
@@ -625,6 +653,7 @@ void MainWindow::onClosed()
     m_meterMode.clear();
     m_dmm->setActive(false);
     m_gen->setActive(false);
+    m_capTimer->stop();
     m_analysis->reset();
     m_analysisAct->setEnabled(false);
     m_capsShown.clear();
@@ -731,18 +760,9 @@ void MainWindow::onPumpReply(int tag, const QString &text, const QByteArray &raw
         else
             setMeterMode(QStringLiteral("SCOP"));
     } else if (tag == 4) {
+        m_capTimer->stop();
         DeviceCaps caps;
-        caps.cap = text.trimmed() != QLatin1String("NAN") && text.contains(QLatin1Char('='));
-        for (const QString &field : text.trimmed().split(QLatin1Char(','))) {
-            if (field.startsWith(QLatin1String("MODEL=")))
-                caps.model = field.mid(6);
-            else if (field.startsWith(QLatin1String("FW=")))
-                caps.fw = field.mid(3);
-            else if (field.startsWith(QLatin1String("DATA=")))
-                caps.data = field.mid(5).split(QLatin1Char(';'), Qt::SkipEmptyParts);
-        }
-        caps.spec = caps.data.contains(QLatin1String("SPEC"));
-        caps.bode = caps.data.contains(QLatin1String("BODE"));
+        caps.parseCap(text);
         onCaps(caps);
     } else if (tag >= DmmPanel::kTagFirst && tag <= DmmPanel::kTagLast) {
         m_dmm->onReply(tag, text);
@@ -920,6 +940,10 @@ void MainWindow::showDeviceInfo()
             form->addRow(tr(names[i]), v);
             m_infoVals << v;
         }
+        auto *app = new QLabel(QLatin1String(ZOYI_GUI_VERSION), m_info);
+        app->setFont(theme::monoFont());
+        app->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        form->addRow(tr("zoyi_gui version"), app);
         auto *again = new QPushButton(tr("Refresh"), m_info);
         connect(again, &QPushButton::clicked, this, &MainWindow::showDeviceInfo);
         form->addRow(QString(), again);
