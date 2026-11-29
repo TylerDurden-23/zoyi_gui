@@ -60,6 +60,7 @@ public slots:
     void command(const QString &cmd, qint64 cookie = 0); // set-style, no reply
     // A set after which the meter restarts its USB link (SYST:MODE): close once written.
     void commandThenClose(const QString &cmd);
+    void dropPump(); // the meter left SCOP on the same link: no queued scope traffic
     void query(const QString &cmd, qint64 cookie = 0);   // '?'-style, reply expected
 
     // Direct calls only (same thread as this object): reply style + echo
@@ -81,6 +82,7 @@ private slots:
     void onBytesWritten(qint64 bytes);
     void onTimeout();
     void afterDtr(); // post-open settle: flush stale input, announce the link
+    void checkAlive(); // 2 s: an open link silent for 20 s is closed
     void onError(QSerialPort::SerialPortError error);
 
 private:
@@ -122,6 +124,7 @@ private:
     QTimer m_timer;    // per-task timeout
     QTimer m_dtrTimer; // 200 ms post-open settle
     QTimer m_resyncTimer; // re-sends the resync probe while no marker comes
+    QTimer m_aliveTimer;  // checkAlive
     bool m_resync = false;
     int m_resyncTok = 170; // cycles 171..254, unlikely as a stale reply
     int m_resyncHits = 0;  // consecutive "<tok>" lines seen

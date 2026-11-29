@@ -8,6 +8,7 @@ ScpiClient::ScpiClient(QObject *parent)
     , m_timer(this)
     , m_dtrTimer(this)
     , m_resyncTimer(this) // parented: it must follow moveToThread
+    , m_aliveTimer(this)
 {
     connect(&m_port, &QSerialPort::readyRead, this, &ScpiClient::onReadyRead);
     connect(&m_port, &QSerialPort::bytesWritten, this, &ScpiClient::onBytesWritten);
@@ -19,14 +20,17 @@ ScpiClient::ScpiClient(QObject *parent)
     m_dtrTimer.setSingleShot(true);
     connect(&m_dtrTimer, &QTimer::timeout, this, &ScpiClient::afterDtr);
 
+    m_aliveTimer.setInterval(2000);
+    connect(&m_aliveTimer, &QTimer::timeout, this, &ScpiClient::checkAlive);
+    m_aliveTimer.start();
     m_resyncTimer.setSingleShot(true);
     connect(&m_resyncTimer, &QTimer::timeout, this, [this] {
         if (!m_resync || !m_port.isOpen())
             return;
         // The meter went away without the port saying so (Windows 7 keeps a dead CDC port
         // open): gone from the port list, or no byte at all for 20 s. A busy meter still talks.
-        if (!portListed() || m_lastRx.elapsed() > 20000) {
-            linkLost(tr("no answer from the meter"));
+        if (!portListed() || m_lastRx.elapsed() > 20000 || ++m_resyncSilent >= 5) {
+            linkLost(tr("no answer from the meter")); // gone, silent, or 15 s without its marker
             return;
         }
         emit traffic(QStringLiteral("! resync: no marker, probing again"));
@@ -121,8 +125,8 @@ void ScpiClient::onError(QSerialPort::SerialPortError error)
     }
     if (++m_errorBurst <= 3)
         emit traffic(QStringLiteral("! port error: %1").arg(m_port.errorString()));
-    if (error == QSerialPort::ResourceError || !portListed())
-        linkLost(m_port.errorString());
+    if (error == QSerialPort::ResourceError || (m_errorBurst == 1 && !portListed()))
+        linkLost(m_port.errorString()); // the port list once per error burst: it is slow
 }
 
 bool ScpiClient::portListed() const
@@ -133,14 +137,26 @@ bool ScpiClient::portListed() const
     return false;
 }
 
+void ScpiClient::dropPump()
+{
+    m_pumpQ.clear();
+}
+
+void ScpiClient::checkAlive()
+{
+    // The app polls SYST:MODE? every 2 s: an open link silent for 20 s is dead, even when the
+    // OS keeps a stale handle under the same port name (Windows 7 after a re-enumeration).
+    if (m_port.isOpen() && !m_dtrTimer.isActive() && m_lastRx.isValid() && m_lastRx.elapsed() > 20000)
+        linkLost(tr("no answer from the meter for 20 s"));
+}
+
 void ScpiClient::commandThenClose(const QString &cmd)
 {
     if (!m_port.isOpen())
         return;
     Task t;
     t.cmd = cmd;
-    t.quiet = true; // no SYST:ERR? after it: the link goes away
-    t.closeAfter = true;
+    t.closeAfter = true; // finishSet closes instead of queueing SYST:ERR?
     m_queue.push_back(std::move(t));
     pump();
 }
@@ -220,6 +236,11 @@ bool ScpiClient::writeTask(Task &t)
     const QByteArray bytes = (t.cmd + QLatin1Char('\n')).toUtf8();
     if (m_port.write(bytes) < 0) {
         emit traffic(QStringLiteral("! write failed: %1").arg(m_port.errorString()));
+        if (t.closeAfter || !portListed()) // a mode switch on a dead port: reconnect anyway
+            QTimer::singleShot(0, this, [this, gen = m_openGen] {
+                if (gen == m_openGen && m_port.isOpen())
+                    linkLost(tr("write failed"));
+            });
         return false;
     }
     m_wireQueued += bytes.size();

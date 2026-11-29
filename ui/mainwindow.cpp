@@ -366,6 +366,7 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, QWidget *parent)
     // 5: the pump starts once SYST:MODE? says SCOP (setMeterMode).
     connect(this, &MainWindow::wantPumpStart, m_pump, &FramePump::start);
     connect(this, &MainWindow::wantPumpStop, m_pump, &FramePump::stop);
+    connect(this, &MainWindow::wantPumpStop, m_client, &ScpiClient::dropPump);
     connect(m_client, &ScpiClient::closed, m_pump, &FramePump::stop);
     connect(m_client, &ScpiClient::failed, m_pump, &FramePump::stop);
 
@@ -423,7 +424,7 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, QWidget *parent)
     m_modePoll->setInterval(2000);
     connect(m_modePoll, &QTimer::timeout, this, [this] {
         if (m_online)
-            emit wantLatestRequest(3, QStringLiteral("SYST:MODE?"), false, QStringLiteral("mode"));
+            emit wantLatestRequest(5, QStringLiteral("SYST:MODE?"), false, QStringLiteral("mode"));
     });
     m_capTimer = new QTimer(this);
     m_capTimer->setInterval(3000);
@@ -762,10 +763,19 @@ void MainWindow::onPumpReply(int tag, const QString &text, const QByteArray &raw
             setMeterMode(QStringLiteral("GEN"));
         else
             setMeterMode(QStringLiteral("SCOP"));
+    } else if (tag == 5) {
+        // The 2 s poll: only a clear answer moves the page (a NAN or a stray line does not).
+        const QString t = text.trimmed().toUpper();
+        if (t == QLatin1String("SCOP") || t == QLatin1String("DMM") || t == QLatin1String("GEN")) {
+            setMeterMode(t);
+            const QSignalBlocker b(m_mode); // a switch that never reached the meter
+            m_mode->setCurrentIndex(qMax(0, m_mode->findData(t)));
+        }
     } else if (tag == 4) {
-        m_capTimer->stop();
         DeviceCaps caps;
         caps.parseCap(text);
+        if (caps.cap)
+            m_capTimer->stop(); // else the retry asks again (a stray line, an older firmware's NAN)
         onCaps(caps);
     } else if (tag >= DmmPanel::kTagFirst && tag <= DmmPanel::kTagLast) {
         m_dmm->onReply(tag, text);
