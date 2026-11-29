@@ -33,5 +33,6 @@ for s in main.cpp core/*.cpp ui/*.cpp; do
 done
 g++ -mwindows -o "$OUT/zoyi_gui-win7.exe" "${objs[@]}" -L"$QT_DIR/lib" \
     -lQt5SerialPort -lQt5Widgets -lQt5Gui -lQt5Core -ldbghelp
-"$QT_DIR/bin/windeployqt" --release --no-translations --no-opengl-sw --compiler-runtime \
+# windeployqt finds the plugins through qmake -query: use this Qt's.
+PATH="$QT_DIR/bin:$PATH" "$QT_DIR/bin/windeployqt" --qmake "$QT_DIR/bin/qmake.exe" --release --no-translations --no-opengl-sw --compiler-runtime \
     "$OUT/zoyi_gui-win7.exe"
