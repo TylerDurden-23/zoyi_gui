@@ -1,0 +1,37 @@
+#!/bin/bash
+# Windows 7 build: the official shared Qt 5.15.2 (MinGW 8.1, 64-bit), which
+# still supports Windows 7; Qt 6 needs Windows 10. CI runs it from Git Bash:
+#   QT_DIR=<Qt>/5.15.2/mingw81_64 PATH=<Qt>/Tools/mingw810_64/bin:$PATH ./build_win7.sh
+# The result is build/win7/zoyi_gui-win7/ (zoyi_gui-win7.exe plus the Qt DLLs
+# from windeployqt); the whole folder is needed to run it.
+set -euo pipefail
+cd "$(dirname "$0")"
+: "${QT_DIR:?set QT_DIR to the Qt 5.15 mingw81_64 folder}"
+
+BUILD=build/win7
+OUT=$BUILD/zoyi_gui-win7
+INC="-isystem $QT_DIR/include"
+for m in QtCore QtGui QtWidgets QtSerialPort; do INC="$INC -isystem $QT_DIR/include/$m"; done
+CXXFLAGS="-std=c++17 -O2 -g -Wall -Wextra -DQT_NO_DEBUG -DZOYI_SHARED_QT -DUNICODE -D_UNICODE \
+  -DQT_CORE_LIB -DQT_GUI_LIB -DQT_WIDGETS_LIB -DQT_SERIALPORT_LIB $INC -I."
+MOC_HEADERS="core/scpiclient.h core/framepump.h ui/mainwindow.h ui/waveview.h \
+  ui/overview.h ui/controldock.h ui/measbar.h ui/dmmpanel.h ui/genpanel.h"
+
+mkdir -p "$BUILD/moc" "$OUT"
+objs=()
+for h in $MOC_HEADERS; do
+    m="$BUILD/moc/moc_$(echo "$h" | tr / _ | sed 's/\.h$//').cpp"
+    "$QT_DIR/bin/moc" -I. "$h" -o "$m"
+    o="${m%.cpp}.o"
+    g++ $CXXFLAGS -c "$m" -o "$o"
+    objs+=("$o")
+done
+for s in main.cpp core/*.cpp ui/*.cpp; do
+    o="$BUILD/$(echo "$s" | tr / _ | sed 's/\.cpp$//').o"
+    g++ $CXXFLAGS -c "$s" -o "$o"
+    objs+=("$o")
+done
+g++ -mwindows -o "$OUT/zoyi_gui-win7.exe" "${objs[@]}" -L"$QT_DIR/lib" \
+    -lQt5SerialPort -lQt5Widgets -lQt5Gui -lQt5Core -ldbghelp
+"$QT_DIR/bin/windeployqt" --release --no-translations --no-opengl-sw --compiler-runtime \
+    "$OUT/zoyi_gui-win7.exe"
