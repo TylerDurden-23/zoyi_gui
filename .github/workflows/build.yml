@@ -83,7 +83,8 @@ jobs:
         # Still running after 5 s (timeout gives 124) with only the deployed DLLs.
         run: |
           set +e
-          PATH=/usr/bin:/c/Windows/system32:/c/Windows timeout 5 build/win7/zoyi_gui-win7/zoyi_gui-win7.exe
+          env -u QT_PLUGIN_PATH -u QT_ROOT_DIR -u Qt5_DIR -u QML2_IMPORT_PATH \
+            PATH=/usr/bin:/c/Windows/system32:/c/Windows timeout 5 build/win7/zoyi_gui-win7/zoyi_gui-win7.exe
           test $? = 124
       - uses: actions/upload-artifact@v4
         with:
