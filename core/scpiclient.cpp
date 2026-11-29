@@ -31,14 +31,13 @@ ScpiClient::ScpiClient(QObject *parent)
         // answered without the marker. Silent probes don't count: FRAM?/ENV? in RUN hold the
         // reply (and the probes behind it) for up to 201 s.
         const bool answered = m_lastRx.elapsed() < m_resyncTimer.interval();
-        const bool failing = m_writeFailClock.isValid() && m_writeFailClock.elapsed() > 5000;
-        if (failing || !portListed() || m_lastRx.elapsed() > kSilentMs || (answered && ++m_resyncSilent >= 5)) {
+        if (writesFailing() || !portListed() || m_lastRx.elapsed() > kSilentMs || (answered && ++m_resyncSilent >= 5)) {
             linkLost(tr("no answer from the meter"));
             return;
         }
         // Unanswered: the probe waits behind a held reply. Don't pile more behind it; one
         // every 30 s in case it was lost.
-        if (!answered && m_probeClock.elapsed() < 30000) {
+        if (!answered && m_probeClock.isValid() && m_probeClock.elapsed() < 30000) {
             m_resyncTimer.start(3000);
             return;
         }
@@ -77,6 +76,7 @@ void ScpiClient::openPort(const QString &name)
     m_errorClock.invalidate();
     m_errorBurst = 0;
     m_writeFailClock.invalidate();
+    m_lastWriteFail.invalidate();
     m_lastRx.start();
     m_queue.clear();
     m_pumpQ.clear();
@@ -135,6 +135,8 @@ void ScpiClient::onError(QSerialPort::SerialPortError error)
     }
     if (++m_errorBurst <= 3)
         emit traffic(QStringLiteral("! port error: %1").arg(m_port.errorString()));
+    if (m_losing)
+        return; // close() on a dead port reports errors too
     if (error == QSerialPort::WriteError) {
         writeFailed(); // write() itself rarely fails: the OS reports it here
         return;
@@ -150,14 +152,28 @@ void ScpiClient::writeFailed()
     // A stale handle (Windows 7 after the meter re-enumerated) keeps failing writes; the mode
     // poll writes every 2 s. Failures for 5 s with nothing written or read close the link.
     // Deferred: this runs inside write() and errorOccurred.
-    if (!m_writeFailClock.isValid())
+    // A failure more than 5 s after the last one starts a new window. The port list (slow)
+    // is read on a window's first failure only.
+    const bool fresh = !m_writeFailClock.isValid() || !m_lastWriteFail.isValid()
+                       || m_lastWriteFail.elapsed() > 5000;
+    m_lastWriteFail.start();
+    if (fresh) {
         m_writeFailClock.start();
-    if (m_writeFailClock.elapsed() < 5000 && portListed())
+        if (portListed())
+            return;
+    } else if (!writesFailing()) {
         return;
+    }
     QTimer::singleShot(0, this, [this, gen = m_openGen] {
         if (gen == m_openGen && m_port.isOpen())
             linkLost(tr("writes keep failing"));
     });
+}
+
+bool ScpiClient::writesFailing() const
+{
+    return m_writeFailClock.isValid() && m_writeFailClock.elapsed() >= 5000
+           && m_lastWriteFail.isValid() && m_lastWriteFail.elapsed() <= 5000;
 }
 
 bool ScpiClient::portListed() const
@@ -170,16 +186,13 @@ bool ScpiClient::portListed() const
 
 void ScpiClient::dropPumpWork()
 {
-    // The pump lane, and the pump's tasks in the UI lane: its cycle queries ((gen<<16)|...)
-    // and its quiet sets (cookie 0). User sets, requests (bit 40) and the mode switch stay.
+    // The pump lane, and the pump's cycle queries ((gen<<16)|...) in the UI lane. Sets stay
+    // (a timebase step the user made), as do requests (bit 40) and the mode switch.
     m_pumpQ.clear();
     std::deque<Task> keep;
-    for (Task &t : m_queue) {
-        const bool cycle = t.cookie >= (qint64(1) << 16) && t.cookie < (qint64(1) << 40);
-        const bool pumpSet = t.cookie == 0 && t.quiet && !t.closeAfter && !t.isErrCheck;
-        if (!cycle && !pumpSet)
+    for (Task &t : m_queue)
+        if (t.cookie < (qint64(1) << 16) || t.cookie >= (qint64(1) << 40))
             keep.push_back(std::move(t));
-    }
     m_queue.swap(keep);
 }
 
@@ -500,6 +513,7 @@ void ScpiClient::sendResyncProbe()
                                  .toLatin1();
     if (m_port.write(probe) < 0) {
         emit traffic(QStringLiteral("! write failed: %1").arg(m_port.errorString()));
+        m_probeClock.invalidate(); // nothing on the wire: probe again next tick
         writeFailed();
     } else {
         m_wireQueued += probe.size();
