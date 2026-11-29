@@ -161,8 +161,8 @@ void ScpiClient::writeFailed()
     const bool gone = m_writeFails == 1 && !portListed();
     if (!gone && !writesFailing())
         return;
-    QTimer::singleShot(0, this, [this, gen = m_openGen] {
-        if (gen == m_openGen && m_port.isOpen())
+    QTimer::singleShot(0, this, [this, gen = m_openGen, gone] {
+        if (gen == m_openGen && m_port.isOpen() && (gone || writesFailing())) // not revived meanwhile
             linkLost(tr("writes keep failing"));
     });
 }
@@ -188,13 +188,14 @@ bool ScpiClient::portListed() const
 void ScpiClient::dropPumpWork()
 {
     // The pump lane, and the pump's tasks in the UI lane: cycle queries ((gen<<16)|...) and
-    // quiet sets (cookie 0; a pending timebase step is lost, start() reads TIM:SCAL? again).
-    // Panel and console sets (not quiet), requests (bit 40) and the mode switch stay.
+    // quiet sets (cookie 0). The user's TIM:SCAL/OFFS (HORIZ lead sets), panel and console
+    // sets, requests (bit 40) and the mode switch stay.
     m_pumpQ.clear();
     std::deque<Task> keep;
     for (Task &t : m_queue) {
         const bool cycle = t.cookie >= (qint64(1) << 16) && t.cookie < (qint64(1) << 40);
-        const bool pumpSet = t.cookie == 0 && t.quiet && !t.closeAfter && !t.isErrCheck;
+        const bool pumpSet = t.cookie == 0 && t.quiet && !t.closeAfter && !t.isErrCheck
+                             && !(t.key == QLatin1String("HORIZ") && t.cmd.startsWith(QLatin1String("TIM:")));
         if (!cycle && !pumpSet)
             keep.push_back(std::move(t));
     }
