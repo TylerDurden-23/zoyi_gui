@@ -27,7 +27,8 @@
 
 // Static Qt: pull the Windows platform plugin in. It is linked first in the
 // Makefile link line; this reference is what loads it out of the archive.
-#ifdef _WIN32
+// The Qt 5 build for Windows 7 links the shared official Qt instead.
+#if defined(_WIN32) && !defined(ZOYI_SHARED_QT)
 Q_IMPORT_PLUGIN(QWindowsIntegrationPlugin)
 #endif
 
@@ -140,6 +141,11 @@ int main(int argc, char **argv)
 #endif
     qInstallMessageHandler(logMessage);
 
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+    // Qt 6 always scales for high DPI; Qt 5 only when asked.
+    QApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
+    QApplication::setAttribute(Qt::AA_UseHighDpiPixmaps);
+#endif
     QApplication app(argc, argv);
     QApplication::setApplicationName(QStringLiteral("zt703s")); // settings key, kept from the old name
     QApplication::setOrganizationName(QStringLiteral("zoyi"));

@@ -7,7 +7,11 @@ namespace {
 
 QString pickFamily(std::initializer_list<QString> candidates)
 {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
     const QStringList families = QFontDatabase::families();
+#else
+    const QStringList families = QFontDatabase().families();
+#endif
     for (const QString &c : candidates)
         if (families.contains(c))
             return c;

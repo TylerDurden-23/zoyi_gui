@@ -54,6 +54,47 @@ jobs:
         with:
           files: zoyi_gui-windows.zip
 
+  windows7:
+    # Qt 6 needs Windows 10; the official shared Qt 5.15.2 (MinGW 8.1) still runs on Windows 7.
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '5.15.2'
+          host: windows
+          target: desktop
+          arch: win64_mingw81
+          tools: 'tools_mingw,qt.tools.win64_mingw810'
+          cache: true
+      - name: Build
+        run: |
+          export PATH="$IQTA_TOOLS/mingw810_64/bin:$PATH"
+          g++ --version | head -1
+          QT_DIR="$QT_ROOT_DIR" ./build_win7.sh
+      - name: Package
+        run: |
+          cp README.md LICENSE build/win7/zoyi_gui-win7/
+          cd build/win7 && 7z a -tzip ../../zoyi_gui-windows7.zip zoyi_gui-win7
+      - name: Check that it starts
+        # Still running after 5 s (timeout gives 124) with only the deployed DLLs.
+        run: |
+          set +e
+          env -u QT_PLUGIN_PATH -u QT_ROOT_DIR -u Qt5_DIR -u QML2_IMPORT_PATH \
+            PATH=/usr/bin:/c/Windows/system32:/c/Windows timeout 5 build/win7/zoyi_gui-win7/zoyi_gui-win7.exe
+          test $? = 124
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zoyi_gui-windows7
+          path: zoyi_gui-windows7.zip
+      - uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/')
+        with:
+          files: zoyi_gui-windows7.zip
+
   macos:
     runs-on: macos-latest
     steps:
