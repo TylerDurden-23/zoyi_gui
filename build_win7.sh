@@ -2,8 +2,8 @@
 # Windows 7 build: the official shared Qt 5.15.2 (MinGW 8.1, 64-bit), which
 # still supports Windows 7; Qt 6 needs Windows 10. CI runs it from Git Bash:
 #   QT_DIR=<Qt>/5.15.2/mingw81_64 PATH=<Qt>/Tools/mingw810_64/bin:$PATH ./build_win7.sh
-# The result is build/win7/zoyi_gui-win7/ (zoyi_gui-win7.exe plus the Qt DLLs
-# from windeployqt); the whole folder is needed to run it.
+# The result is build/win7/zoyi_gui-win7/ (zoyi_gui-win7.exe plus the Qt and
+# MinGW DLLs); the whole folder is needed to run it.
 set -euo pipefail
 cd "$(dirname "$0")"
 : "${QT_DIR:?set QT_DIR to the Qt 5.15 mingw81_64 folder}"
@@ -35,6 +35,10 @@ for s in main.cpp core/*.cpp ui/*.cpp; do
 done
 g++ -mwindows -o "$OUT/zoyi_gui-win7.exe" "${objs[@]}" -L"$QT_DIR/lib" \
     -lQt5SerialPort -lQt5Widgets -lQt5Gui -lQt5Core -ldbghelp
-# windeployqt finds the plugins through qmake -query: use this Qt's.
-PATH="$QT_DIR/bin:$PATH" "$QT_DIR/bin/windeployqt" --release --no-translations --no-opengl-sw --compiler-runtime \
-    "$OUT/zoyi_gui-win7.exe"
+# The files it needs, copied by hand (windeployqt 5.15 did not find the platform plugin here).
+for d in Qt5Core Qt5Gui Qt5Widgets Qt5SerialPort; do cp "$QT_DIR/bin/$d.dll" "$OUT/"; done
+mkdir -p "$OUT/platforms" "$OUT/styles"
+cp "$QT_DIR/plugins/platforms/qwindows.dll" "$OUT/platforms/"
+cp "$QT_DIR/plugins/styles/qwindowsvistastyle.dll" "$OUT/styles/"
+gxx=$(dirname "$(command -v g++)")
+for d in libgcc_s_seh-1 libstdc++-6 libwinpthread-1; do cp "$gxx/$d.dll" "$OUT/"; done
