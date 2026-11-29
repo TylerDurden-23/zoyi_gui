@@ -52,7 +52,10 @@ Ready-made builds for Windows, macOS and Linux are on the
 [Releases](../../releases) page.
 
 - **Windows:** unzip and run `zoyi_gui.exe`. It is a single static executable,
-  nothing to install.
+  nothing to install. It needs Windows 10 or later.
+- **Windows 7 and 8.1:** `zoyi_gui-windows7.zip`, a build against Qt 5.15.
+  Unzip it and run `zoyi_gui-win7.exe` from the unzipped folder: the DLLs next
+  to it are part of the app.
 - **macOS:** for Apple Silicon Macs (M1 and later) on a recent macOS. Unzip and
   move `ZoyiGUI.app` to Applications. The app is not signed with a paid Apple
   developer ID, so the first time you have to right-click it, choose Open, and
@@ -83,10 +86,15 @@ You can also pass the port on the command line to connect straight away:
 ## Building
 
 The app is plain C++17 and Qt 6 (Widgets and SerialPort), built with make.
+It also builds with Qt 5.15.
 
 **Windows** (MSYS2, static build): install [MSYS2](https://www.msys2.org/),
 run `setup_msys2.sh` once from a UCRT64 shell, then `make`. The result is
 `build/win/zoyi_gui.exe`. `build.sh` does the same when called from PowerShell.
+
+**Windows 7 build** (Qt 5.15.2 MinGW 8.1 from the Qt installer): from Git Bash,
+`QT_DIR=<Qt>/5.15.2/mingw81_64 PATH=<Qt>/Tools/mingw810_64/bin:$PATH ./build_win7.sh`.
+The result is the folder `build/win7/zoyi_gui-win7/`.
 
 **macOS** (Homebrew):
 
