@@ -153,17 +153,9 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, QWidget *parent)
         statusBar()->showMessage(tr("Switching the meter to %1, the USB link restarts")
                                      .arg(m_mode->itemText(i)),
                                  6000);
-        emit wantSet(QStringLiteral("SYST:MODE %1").arg(want));
-        // The meter restarts its USB link for the new mode. Not every OS reports the old
-        // port as gone (Windows 7 keeps it open), so close it here and let Reconnect find
-        // the new one; it reads SYST:MODE? and picks the page.
-        QTimer::singleShot(800, this, [this] {
-            if (!m_online)
-                return;
-            emit wantClose();
-            if (m_autoReAct->isChecked())
-                m_reTimer->start();
-        });
+        // The meter restarts its USB link for the new mode; Reconnect finds the new one and
+        // SYST:MODE? picks the page.
+        emit wantModeSwitch(QStringLiteral("SYST:MODE %1").arg(want));
     });
     tlay->insertWidget(1, m_mode);
     for (QPushButton *b : {m_run, m_arm, m_center, m_force, m_autoscale})
@@ -356,6 +348,7 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, QWidget *parent)
 
     connect(this, &MainWindow::wantOpen, m_client, &ScpiClient::openPort);
     connect(this, &MainWindow::wantClose, m_client, &ScpiClient::closePort);
+    connect(this, &MainWindow::wantModeSwitch, m_client, &ScpiClient::commandThenClose);
     connect(this, &MainWindow::wantCommand, m_client, &ScpiClient::command);
     connect(this, &MainWindow::wantQuery, m_client, &ScpiClient::query);
 
@@ -372,6 +365,7 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, QWidget *parent)
     connect(m_client, &ScpiClient::rawResponse, m_pump, &FramePump::onRaw);
     // 5: the pump starts once SYST:MODE? says SCOP (setMeterMode).
     connect(this, &MainWindow::wantPumpStart, m_pump, &FramePump::start);
+    connect(this, &MainWindow::wantPumpStop, m_pump, &FramePump::stop);
     connect(m_client, &ScpiClient::closed, m_pump, &FramePump::stop);
     connect(m_client, &ScpiClient::failed, m_pump, &FramePump::stop);
 
@@ -424,6 +418,13 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, QWidget *parent)
         if (m_leftDock)
             m_leftDock->setVisible(!clean && (m_meterMode.isEmpty() || m_meterMode == QLatin1String("SCOP")));
     };
+    // A mode changed on the meter (or by another client) does not always restart its USB link.
+    m_modePoll = new QTimer(this);
+    m_modePoll->setInterval(2000);
+    connect(m_modePoll, &QTimer::timeout, this, [this] {
+        if (m_online)
+            emit wantLatestRequest(3, QStringLiteral("SYST:MODE?"), false, QStringLiteral("mode"));
+    });
     m_capTimer = new QTimer(this);
     m_capTimer->setInterval(3000);
     connect(m_capTimer, &QTimer::timeout, this, [this] {
@@ -431,7 +432,7 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, QWidget *parent)
             m_capTimer->stop();
             return;
         }
-        emit wantRequest(4, QStringLiteral("SYST:CAP?"), false);
+        emit wantLatestRequest(4, QStringLiteral("SYST:CAP?"), false, QStringLiteral("cap"));
     });
     m_modeTimer = new QTimer(this);
     m_modeTimer->setSingleShot(true);
@@ -623,8 +624,9 @@ void MainWindow::onOpened(const QString &port)
     // 4: what the firmware serves, in any mode (the pump probes it only in scope mode);
     // asked again every 3 s until it answers (a reply lost in the connect burst).
     m_capTries = 0;
-    emit wantRequest(4, QStringLiteral("SYST:CAP?"), false);
+    emit wantLatestRequest(4, QStringLiteral("SYST:CAP?"), false, QStringLiteral("cap"));
     m_capTimer->start();
+    m_modePoll->start();
 }
 
 void MainWindow::onClosed()
@@ -654,6 +656,7 @@ void MainWindow::onClosed()
     m_dmm->setActive(false);
     m_gen->setActive(false);
     m_capTimer->stop();
+    m_modePoll->stop();
     m_analysis->reset();
     m_analysisAct->setEnabled(false);
     m_capsShown.clear();
@@ -831,6 +834,7 @@ void MainWindow::setMeterMode(const QString &mode)
     if (scope) {
         emit wantPumpStart();
     } else {
+        emit wantPumpStop(); // the link may have stayed up: no scope traffic in DMM/GEN
         setChipState(QStringLiteral("ok"), mode == QLatin1String("DMM") ? tr("DMM") : tr("GEN"));
         m_statTrig->setText(QStringLiteral("<b>%1</b>").arg(m_chip->text()));
     }

@@ -427,7 +427,7 @@ void AnalysisPanel::onReply(int tag, const QString &text, const QByteArray &raw)
         QString line = tr("<b>%1</b> &nbsp; %2 of %3 points &nbsp; sweep %4")
                            .arg(f[0].toHtmlEscaped(), f[2].toHtmlEscaped(), f[1].toHtmlEscaped(), f[3].toHtmlEscaped());
         if (m_bodeBad && f[3] == m_bodeGen)
-            line += tr(" &nbsp; %1 invalid of the %2 shown (gaps)").arg(m_bodeBad).arg(m_bodeHave.section(QLatin1Char(','), 1));
+            line += tr(" &nbsp; %1 of the %2 shown invalid (gaps)").arg(m_bodeBad).arg(m_bodeShown);
         m_bodeInfo->setText(line);
         if (f[3] != QLatin1String("0") && key != m_bodeHave && m_active && !outstanding(KData))
             send(KData, QStringLiteral("BODE:DATA?"), true);
@@ -492,6 +492,8 @@ void AnalysisPanel::showBode(const QByteArray &raw)
     QByteArray body;
     if (raw.isEmpty() || !splitTable(raw, h, body) || h.size() < 4) {
         m_bodeHave.clear(); // ask again on the next state change
+        m_bodeGen.clear();
+        m_bodeBad = 0;
         return;
     }
     // 16 bytes a point: f Hz, gain dB, phase deg (float32), flags (uint32).
@@ -523,5 +525,6 @@ void AnalysisPanel::showBode(const QByteArray &raw)
     m_bodeHave = h[3] + QLatin1Char(',') + h[2];
     m_bodeGen = h[3];
     m_bodeBad = bad;
+    m_bodeShown = int(gain.x.size());
     m_gain->setTraces({gain, phase});
 }

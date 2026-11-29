@@ -74,7 +74,7 @@ struct DeviceCaps {
     void parseCap(const QString &answer)
     {
         const QString t = answer.trimmed();
-        cap = !t.isEmpty() && t != QLatin1String("NAN");
+        cap = t.contains(QLatin1Char('=')); // a stray line or NAN is not an answer
         if (!cap)
             return;
         for (const QString &field : t.split(QLatin1Char(','))) {

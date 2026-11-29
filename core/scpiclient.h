@@ -58,6 +58,8 @@ public slots:
     void openPort(const QString &name);
     void closePort();
     void command(const QString &cmd, qint64 cookie = 0); // set-style, no reply
+    // A set after which the meter restarts its USB link (SYST:MODE): close once written.
+    void commandThenClose(const QString &cmd);
     void query(const QString &cmd, qint64 cookie = 0);   // '?'-style, reply expected
 
     // Direct calls only (same thread as this object): reply style + echo
@@ -92,6 +94,7 @@ private:
         QString key;         // coalesce key (empty = never replaced)
         QString drainFor;    // error check after a quiet NAN answer: its cmd
         bool fromUi = false; // UI lane (never pipelined)
+        bool closeAfter = false; // commandThenClose
         qint64 writeEnd = 0; // m_wireQueued after this task's write
     };
 
@@ -107,6 +110,7 @@ private:
     void sendResyncProbe();
     bool scanResync(); // true: the marker came in, the link is clean
     void linkLost(const QString &why); // close and report: auto-reconnect takes over
+    bool portListed() const; // the open port is still in the system's port list
     // A quiet (pump) query answered NAN: the meter queued an error for it
     // (-222 out-of-record range, -230 no data yet). Drain it at once, so it
     // is logged as a pump note and never blamed on the next user command.
@@ -122,8 +126,10 @@ private:
     int m_resyncTok = 170; // cycles 171..254, unlikely as a stale reply
     int m_resyncHits = 0;  // consecutive "<tok>" lines seen
     int m_resyncSilent = 0; // probes of this resync that got no marker
-    QElapsedTimer m_errorClock; // port errors within the last second
+    QElapsedTimer m_errorClock; // port errors logged within the last second
     int m_errorBurst = 0;
+    QElapsedTimer m_lastRx;     // since the last byte from the meter
+    unsigned m_openGen = 0;     // links opened: a delayed close targets its own
     bool m_losing = false; // linkLost running (close can raise errors)
     std::deque<Task> m_queue;    // UI lane: user commands, error checks
     std::deque<Task> m_pumpQ;    // pump lane: acquisition traffic

@@ -86,6 +86,7 @@ private:
     QString m_bodeHave;      // "sweep,measured" of the points shown
     QString m_bodeGen;       // ... their sweep
     int m_bodeBad = 0;       // ... their invalid points
+    int m_bodeShown = 0;     // ... the points plotted
     int m_specEmpty = 0;     // empty WAV:SPEC? answers in a row
     QTabWidget *m_tabs = nullptr;
     AnalysisPlot *m_fft = nullptr, *m_gain = nullptr;

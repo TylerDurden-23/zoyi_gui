@@ -30,6 +30,7 @@ public:
 signals:
     void wantOpen(const QString &port);
     void wantClose();
+    void wantModeSwitch(const QString &cmd); // ScpiClient::commandThenClose
     void wantCommand(const QString &cmd, qint64 cookie);
     void wantQuery(const QString &cmd, qint64 cookie);
     void wantRunStop(bool run);
@@ -38,6 +39,7 @@ signals:
     void wantLatestRequest(int tag, const QString &cmd, bool raw, const QString &key); // ... requestLatest
     void wantSet(const QString &cmd);                       // FramePump::sendCommand
     void wantPumpStart(); // 5: the scope pump runs only in SCOP mode
+    void wantPumpStop();  // the meter left SCOP mode on the same link
 
 protected:
     void closeEvent(QCloseEvent *event) override; // QSettings
@@ -101,6 +103,7 @@ private:
     QString m_meterMode;  // "SCOP" / "DMM" / "GEN", empty = not known yet
     QTimer *m_modeTimer = nullptr; // 2.5 s SYST:MODE? fallback
     QTimer *m_capTimer = nullptr;  // SYST:CAP? retry until it answers
+    QTimer *m_modePoll = nullptr;  // SYST:MODE? every 2 s: a change on the meter keeps the link
     int m_capTries = 0;
     bool m_clean = false;          // Clean view active
     QByteArray m_normalState;      // dock layout saved before Clean/DMM/GEN hide

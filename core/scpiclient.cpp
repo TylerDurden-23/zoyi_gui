@@ -1,5 +1,7 @@
 #include "scpiclient.h"
 
+#include <QSerialPortInfo>
+
 ScpiClient::ScpiClient(QObject *parent)
     : QObject(parent)
     , m_port(this)
@@ -21,9 +23,9 @@ ScpiClient::ScpiClient(QObject *parent)
     connect(&m_resyncTimer, &QTimer::timeout, this, [this] {
         if (!m_resync || !m_port.isOpen())
             return;
-        // Two silent probes (6 s): the meter went away without the port saying so
-        // (Windows 7 keeps a dead CDC port open). Close, so auto-reconnect finds it again.
-        if (++m_resyncSilent >= 2) {
+        // The meter went away without the port saying so (Windows 7 keeps a dead CDC port
+        // open): gone from the port list, or no byte at all for 20 s. A busy meter still talks.
+        if (!portListed() || m_lastRx.elapsed() > 20000) {
             linkLost(tr("no answer from the meter"));
             return;
         }
@@ -58,6 +60,10 @@ void ScpiClient::openPort(const QString &name)
         return;
     }
     // Tasks posted while the link was closed belong to the old one.
+    ++m_openGen;
+    m_errorClock.invalidate();
+    m_errorBurst = 0;
+    m_lastRx.start();
     m_queue.clear();
     m_pumpQ.clear();
     m_inflight.clear();
@@ -81,6 +87,9 @@ void ScpiClient::afterDtr()
 
 void ScpiClient::closePort()
 {
+    if (m_losing)
+        return;
+    m_losing = true; // close() on a dead port can raise errors: onError must not re-enter
     const bool wasOpen = m_port.isOpen();
     m_timer.stop();
     m_dtrTimer.stop();
@@ -91,10 +100,10 @@ void ScpiClient::closePort()
     m_inflight.clear();
     m_rx.clear();
     if (wasOpen) {
-        m_port.clear();
-        m_port.close();
+        m_port.close(); // no clear(): it errors on a dead port
         emit traffic(QStringLiteral(". link down"));
     }
+    m_losing = false;
     emit closed();
 }
 
@@ -104,15 +113,36 @@ void ScpiClient::onError(QSerialPort::SerialPortError error)
         return;
     if (!m_port.isOpen())
         return; // open() failures are reported by openPort() itself
-    // A device that went away can report a burst of other errors instead of ResourceError.
+    // A device that went away can report other errors instead of ResourceError: then it
+    // is also gone from the port list. Errors on a listed port are logged, at most 3 a second.
     if (!m_errorClock.isValid() || m_errorClock.elapsed() > 1000) {
         m_errorClock.start();
         m_errorBurst = 0;
     }
     if (++m_errorBurst <= 3)
         emit traffic(QStringLiteral("! port error: %1").arg(m_port.errorString()));
-    if (error == QSerialPort::ResourceError || m_errorBurst >= 5)
+    if (error == QSerialPort::ResourceError || !portListed())
         linkLost(m_port.errorString());
+}
+
+bool ScpiClient::portListed() const
+{
+    for (const auto &p : QSerialPortInfo::availablePorts())
+        if (p.portName() == m_port.portName())
+            return true;
+    return false;
+}
+
+void ScpiClient::commandThenClose(const QString &cmd)
+{
+    if (!m_port.isOpen())
+        return;
+    Task t;
+    t.cmd = cmd;
+    t.quiet = true; // no SYST:ERR? after it: the link goes away
+    t.closeAfter = true;
+    m_queue.push_back(std::move(t));
+    pump();
 }
 
 void ScpiClient::linkLost(const QString &why)
@@ -261,6 +291,8 @@ void ScpiClient::onBytesWritten(qint64 bytes)
 void ScpiClient::onReadyRead()
 {
     const QByteArray in = m_port.readAll();
+    if (!in.isEmpty())
+        m_lastRx.start();
     m_rx += in;
     if (m_resync) {
         if (scanResync()) {
@@ -496,6 +528,16 @@ void ScpiClient::drainAfterQuietNan(const QString &cmd)
 
 void ScpiClient::finishSet(const Task &done)
 {
+    if (done.closeAfter) {
+        // Written: the meter restarts its USB link. Close this link (not a newer one) so
+        // Reconnect finds the new one even where the OS keeps the old port open.
+        const unsigned gen = m_openGen;
+        QTimer::singleShot(300, this, [this, gen] {
+            if (gen == m_openGen && m_port.isOpen())
+                closePort();
+        });
+        return;
+    }
     // Follow plain set commands with an error check, ahead of anything the
     // UI queued meanwhile, so a non-zero SYST:ERR? is attributable. Quiet
     // (pump) tasks opt out - they run several times per second.
