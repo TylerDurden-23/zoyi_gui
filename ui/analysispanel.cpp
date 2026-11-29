@@ -313,37 +313,56 @@ AnalysisPanel::AnalysisPanel(QWidget *parent)
     m_timer = new QTimer(this);
     m_timer->setInterval(250);
     connect(m_timer, &QTimer::timeout, this, &AnalysisPanel::tick);
-    connect(m_tabs, &QTabWidget::currentChanged, this, [this] { tick(); });
+    connect(m_tabs, &QTabWidget::currentChanged, this, [this](int index) {
+        if (!m_tabSync)
+            m_userTab = index;
+        tick();
+    });
     setAvailable(false, false);
+    m_known = false;
+    m_fftInfo->setText(tr("Not connected"));
+    m_bodeInfo->setText(tr("Not connected"));
 }
 
 void AnalysisPanel::setAvailable(bool spec, bool bode)
 {
-    const bool changed = spec != m_spec || bode != m_bode;
+    const bool wasKnown = m_known, wasSpec = m_spec, wasBode = m_bode;
+    m_known = true;
     m_spec = spec;
     m_bode = bode;
+    m_tabSync = true;
     m_tabs->setTabEnabled(0, spec);
     m_tabs->setTabEnabled(1, bode);
-    // Qt moves off a disabled current tab: FFT first when the set changed, else the user's tab.
-    if (changed || !m_tabs->isTabEnabled(m_tabs->currentIndex()))
-        m_tabs->setCurrentIndex(spec || !bode ? 0 : 1);
-    m_fftInfo->setText(spec ? QString() : tr("This firmware has no WAV:SPEC?"));
-    m_bodeInfo->setText(bode ? QString() : tr("This firmware has no BODE:DATA?"));
+    // Qt moves off a disabled tab: back to the user's choice whenever it is there.
+    const int want = m_tabs->isTabEnabled(m_userTab) ? m_userTab : 1 - m_userTab;
+    if (m_tabs->isTabEnabled(want))
+        m_tabs->setCurrentIndex(want);
+    m_tabSync = false;
+    if (!spec)
+        m_fftInfo->setText(tr("This firmware has no WAV:SPEC?"));
+    else if (!wasKnown || !wasSpec)
+        m_fftInfo->clear();
+    if (!bode)
+        m_bodeInfo->setText(tr("This firmware has no BODE:DATA?"));
+    else if (!wasKnown || !wasBode)
+        m_bodeInfo->clear();
 }
 
 void AnalysisPanel::reset()
 {
     setActive(false);
-    m_specSent.invalidate();
-    m_statSent.invalidate();
-    m_dataSent.invalidate();
+    for (auto &r : m_req)
+        r.tag = -1;
+    m_known = false;
     m_bodeHave.clear();
+    m_bodeGen.clear();
     m_bodeBad = 0;
     m_specEmpty = 0;
     m_fft->setTraces({});
     m_fft->setMarker(qQNaN(), QString());
     m_gain->setTraces({});
-    setAvailable(false, false);
+    m_fftInfo->setText(tr("Not connected"));
+    m_bodeInfo->setText(tr("Not connected"));
 }
 
 void AnalysisPanel::setActive(bool on)
@@ -352,10 +371,7 @@ void AnalysisPanel::setActive(bool on)
         return;
     m_active = on;
     if (on) {
-        // Answers lost while inactive (resync, a closed link) must not block the first poll.
-        m_specSent.invalidate();
-        m_statSent.invalidate();
-        m_dataSent.invalidate();
+        m_specEmpty = 0;
         m_tick = 0;
         m_timer->start();
         tick();
@@ -364,28 +380,39 @@ void AnalysisPanel::setActive(bool on)
     }
 }
 
+void AnalysisPanel::send(Kind k, const QString &cmd, bool raw)
+{
+    auto &r = m_req[k];
+    const int span = kRange[k][1] - kRange[k][0] + 1;
+    r.tag = kRange[k][0] + r.next;
+    r.next = (r.next + 1) % span;
+    r.sent.start();
+    emit wantRequest(r.tag, cmd, raw);
+}
+
 void AnalysisPanel::tick()
 {
     if (!m_active)
         return;
     ++m_tick;
-    if (m_tabs->currentIndex() == 0 && m_spec && !busy(m_specSent)) {
-        m_specSent.start();
-        emit wantRequest(TSpec, QStringLiteral("WAV:SPEC?"), true);
-    } else if (m_tabs->currentIndex() == 1 && m_bode && !busy(m_statSent) && !busy(m_dataSent)
-               && m_tick % 2 == 0) {
-        m_statSent.start();
-        emit wantRequest(TBodeStat, QStringLiteral("BODE:STAT?"), false);
-    }
+    if (m_tabs->currentIndex() == 0 && m_spec && !outstanding(KSpec))
+        send(KSpec, QStringLiteral("WAV:SPEC?"), true);
+    else if (m_tabs->currentIndex() == 1 && m_bode && !outstanding(KStat) && !outstanding(KData)
+             && m_tick % 2 == 0)
+        send(KStat, QStringLiteral("BODE:STAT?"), false);
 }
 
 void AnalysisPanel::onReply(int tag, const QString &text, const QByteArray &raw)
 {
-    if (tag == TSpec) {
-        m_specSent.invalidate();
+    int k = 0;
+    while (k < KindCount && !(tag >= kRange[k][0] && tag <= kRange[k][1]))
+        ++k;
+    if (k == KindCount || tag != m_req[k].tag)
+        return; // an earlier copy's late reply
+    m_req[k].tag = -1;
+    if (k == KSpec) {
         showSpectrum(raw);
-    } else if (tag == TBodeStat) {
-        m_statSent.invalidate();
+    } else if (k == KStat) {
         // "STATE,points,measured,sweep"
         const QStringList f = text.split(QLatin1Char(','));
         if (f.size() < 4) {
@@ -395,15 +422,12 @@ void AnalysisPanel::onReply(int tag, const QString &text, const QByteArray &raw)
         const QString key = f[3] + QLatin1Char(',') + f[2];
         QString line = tr("<b>%1</b> &nbsp; %2 of %3 points &nbsp; sweep %4")
                            .arg(f[0].toHtmlEscaped(), f[2].toHtmlEscaped(), f[1].toHtmlEscaped(), f[3].toHtmlEscaped());
-        if (m_bodeBad && key == m_bodeHave)
+        if (m_bodeBad && f[3] == m_bodeGen)
             line += tr(" &nbsp; %1 invalid (gaps)").arg(m_bodeBad);
         m_bodeInfo->setText(line);
-        if (f[3] != QLatin1String("0") && key != m_bodeHave && m_active) {
-            m_dataSent.start();
-            emit wantRequest(TBodeData, QStringLiteral("BODE:DATA?"), true);
-        }
-    } else if (tag == TBodeData) {
-        m_dataSent.invalidate();
+        if (f[3] != QLatin1String("0") && key != m_bodeHave && m_active && !outstanding(KData))
+            send(KData, QStringLiteral("BODE:DATA?"), true);
+    } else {
         showBode(raw);
     }
 }
@@ -454,8 +478,8 @@ void AnalysisPanel::showSpectrum(const QByteArray &raw)
     const double peakHz = h[4].toDouble();
     m_fft->setMarker(peak ? peakHz : qQNaN(), peak ? QStringLiteral("Pk %1Hz").arg(siText(peakHz)) : QString());
     m_fftInfo->setText(tr("<b>%1</b> &nbsp; %2 &nbsp; %3 bins of %4Hz &nbsp; Pk %5 &nbsp; avg %6")
-                           .arg(h[1], h[6], QString::number(bins), siText(binHz),
-                                peak ? siText(peakHz) + QStringLiteral("Hz") : QStringLiteral("--"), h[7]));
+                           .arg(h[1].toHtmlEscaped(), h[6].toHtmlEscaped(), QString::number(bins), siText(binHz),
+                                peak ? siText(peakHz) + QStringLiteral("Hz") : QStringLiteral("--"), h[7].toHtmlEscaped()));
 }
 
 void AnalysisPanel::showBode(const QByteArray &raw)
@@ -493,6 +517,7 @@ void AnalysisPanel::showBode(const QByteArray &raw)
         phase.y << (valid && !(flags & WeakCh2) ? double(leFloat(p + 8)) : qQNaN());
     }
     m_bodeHave = h[3] + QLatin1Char(',') + h[2];
+    m_bodeGen = h[3];
     m_bodeBad = bad;
     m_gain->setTraces({gain, phase});
 }

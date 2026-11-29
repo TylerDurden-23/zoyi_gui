@@ -595,6 +595,8 @@ void MainWindow::onOpened(const QString &port)
     m_meterMode.clear();
     emit wantRequest(3, QStringLiteral("SYST:MODE?"), false);
     m_modeTimer->start(2500);
+    // 4: what the firmware serves, in any mode (the pump probes it only in scope mode).
+    emit wantRequest(4, QStringLiteral("SYST:CAP?"), false);
 }
 
 void MainWindow::onClosed()
@@ -728,6 +730,20 @@ void MainWindow::onPumpReply(int tag, const QString &text, const QByteArray &raw
             setMeterMode(QStringLiteral("GEN"));
         else
             setMeterMode(QStringLiteral("SCOP"));
+    } else if (tag == 4) {
+        DeviceCaps caps;
+        caps.cap = text.trimmed() != QLatin1String("NAN") && text.contains(QLatin1Char('='));
+        for (const QString &field : text.trimmed().split(QLatin1Char(','))) {
+            if (field.startsWith(QLatin1String("MODEL=")))
+                caps.model = field.mid(6);
+            else if (field.startsWith(QLatin1String("FW=")))
+                caps.fw = field.mid(3);
+            else if (field.startsWith(QLatin1String("DATA=")))
+                caps.data = field.mid(5).split(QLatin1Char(';'), Qt::SkipEmptyParts);
+        }
+        caps.spec = caps.data.contains(QLatin1String("SPEC"));
+        caps.bode = caps.data.contains(QLatin1String("BODE"));
+        onCaps(caps);
     } else if (tag >= DmmPanel::kTagFirst && tag <= DmmPanel::kTagLast) {
         m_dmm->onReply(tag, text);
     } else if (tag >= GenPanel::kTagFirst && tag <= GenPanel::kTagLast) {

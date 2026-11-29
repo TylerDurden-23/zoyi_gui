@@ -53,31 +53,37 @@ class AnalysisPanel : public QWidget {
 public:
     explicit AnalysisPanel(QWidget *parent = nullptr);
 
-    static constexpr int kTagFirst = 80;
-    static constexpr int kTagLast = 89;
+    static constexpr int kTagFirst = 100; // a range per request kind, cycled: replies to
+    static constexpr int kTagLast = 199;  // an earlier copy are told apart and dropped
 
     void setAvailable(bool spec, bool bode); // from SYST:CAP?
     void setActive(bool on);                 // connected, scope mode, dock shown
-    void reset();                            // link closed: no data, nothing available
+    void reset();                            // link closed: no data, old replies dropped
     void onReply(int tag, const QString &text, const QByteArray &raw);
 
 signals:
     void wantRequest(int tag, const QString &cmd, bool raw);
 
 private:
-    enum Tag { TSpec = 80, TBodeStat, TBodeData };
+    enum Kind { KSpec, KStat, KData, KindCount };
+    static constexpr int kRange[KindCount][2] = {{100, 139}, {140, 169}, {170, 199}};
+    // One outstanding request a kind: its tag, sent at most kBusyMs ago (a reply lost to a
+    // timeout or resync must not stop the polling; its late reply no longer matches).
+    static constexpr int kBusyMs = 3000;
+    struct Pending { int tag = -1, next = 0; QElapsedTimer sent; };
+    Pending m_req[KindCount];
+    bool outstanding(Kind k) const { return m_req[k].tag >= 0 && m_req[k].sent.elapsed() < kBusyMs; }
+    void send(Kind k, const QString &cmd, bool raw);
     void tick();
     void showSpectrum(const QByteArray &raw);
     void showBode(const QByteArray &raw);
-    bool m_spec = false, m_bode = false, m_active = false;
-    // A request is outstanding while its clock runs and is under kBusyMs: a reply lost to a
-    // timeout or resync must not stop the polling.
-    static constexpr int kBusyMs = 3000;
-    static bool busy(const QElapsedTimer &t) { return t.isValid() && t.elapsed() < kBusyMs; }
-    QElapsedTimer m_specSent, m_statSent, m_dataSent;
-    QString m_bodeHave; // "sweep,measured" of the points shown
-    int m_bodeBad = 0;  // their invalid points
-    int m_specEmpty = 0; // empty WAV:SPEC? answers in a row
+    bool m_spec = false, m_bode = false, m_known = false, m_active = false;
+    int m_userTab = 0;       // the tab the user picked (kept across reconnects)
+    bool m_tabSync = false;  // setAvailable is moving the tab, not the user
+    QString m_bodeHave;      // "sweep,measured" of the points shown
+    QString m_bodeGen;       // ... their sweep
+    int m_bodeBad = 0;       // ... their invalid points
+    int m_specEmpty = 0;     // empty WAV:SPEC? answers in a row
     QTabWidget *m_tabs = nullptr;
     AnalysisPlot *m_fft = nullptr, *m_gain = nullptr;
     QLabel *m_fftInfo = nullptr, *m_bodeInfo = nullptr;

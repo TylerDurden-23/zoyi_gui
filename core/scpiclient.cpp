@@ -51,6 +51,10 @@ void ScpiClient::openPort(const QString &name)
         emit failed(tr("open %1: %2").arg(name, m_port.errorString()));
         return;
     }
+    // Tasks posted while the link was closed belong to the old one.
+    m_queue.clear();
+    m_pumpQ.clear();
+    m_inflight.clear();
     m_wireQueued = 0;
     m_wireDone = 0;
     // CDC link: tell the device the host is present, let it settle, then
