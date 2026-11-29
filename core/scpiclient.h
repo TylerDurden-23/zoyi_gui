@@ -114,7 +114,8 @@ private:
     void linkLost(const QString &why); // close and report: auto-reconnect takes over
     bool portListed() const; // the open port is still in the system's port list
     void writeFailed();      // a write failed: close once failures last 5 s or the port is gone
-    bool writesFailing() const; // failures for 5 s, the latest within 5 s
+    bool writesFailing() const; // 3 failures over 5 s, no bytes moved
+    void alive();               // bytes written or read: clears the failures
     // A quiet (pump) query answered NAN: the meter queued an error for it
     // (-222 out-of-record range, -230 no data yet). Drain it at once, so it
     // is logged as a pump note and never blamed on the next user command.
@@ -136,8 +137,8 @@ private:
     int m_errorBurst = 0;
     QElapsedTimer m_lastRx;     // since the last byte from the meter
     unsigned m_openGen = 0;     // links opened: a delayed close targets its own
-    QElapsedTimer m_writeFailClock; // since the first write failure of the current window
-    QElapsedTimer m_lastWriteFail;  // since the latest write failure
+    QElapsedTimer m_writeFailClock; // since the first of m_writeFails
+    int m_writeFails = 0;           // write failures since bytes last moved
     static constexpr int kSilentMs = 210000; // past FRAM?/ENV?'s longest wait (1 s + 201 s record)
     bool m_losing = false; // linkLost running (close can raise errors)
     std::deque<Task> m_queue;    // UI lane: user commands, error checks
