@@ -27,10 +27,12 @@ ScpiClient::ScpiClient(QObject *parent)
     connect(&m_resyncTimer, &QTimer::timeout, this, [this] {
         if (!m_resync || !m_port.isOpen())
             return;
-        // The meter went away without the port saying so (Windows 7 keeps a dead CDC port
-        // open): gone from the port list, or no byte at all for 20 s. A busy meter still talks.
-        if (!portListed() || m_lastRx.elapsed() > 20000 || ++m_resyncSilent >= 5) {
-            linkLost(tr("no answer from the meter")); // gone, silent, or 15 s without its marker
+        // Gone from the port list, silent past the longest firmware wait, or 5 probes
+        // answered without the marker. Silent probes don't count: FRAM?/ENV? in RUN hold the
+        // reply (and the probes behind it) for up to 201 s.
+        const bool answered = m_lastRx.elapsed() < m_resyncTimer.interval();
+        if (!portListed() || m_lastRx.elapsed() > kSilentMs || (answered && ++m_resyncSilent >= 5)) {
+            linkLost(tr("no answer from the meter"));
             return;
         }
         emit traffic(QStringLiteral("! resync: no marker, probing again"));
@@ -67,6 +69,7 @@ void ScpiClient::openPort(const QString &name)
     ++m_openGen;
     m_errorClock.invalidate();
     m_errorBurst = 0;
+    m_writeFails = 0;
     m_lastRx.start();
     m_queue.clear();
     m_pumpQ.clear();
@@ -125,8 +128,10 @@ void ScpiClient::onError(QSerialPort::SerialPortError error)
     }
     if (++m_errorBurst <= 3)
         emit traffic(QStringLiteral("! port error: %1").arg(m_port.errorString()));
-    if (error == QSerialPort::ResourceError || (m_errorBurst == 1 && !portListed()))
-        linkLost(m_port.errorString()); // the port list once per error burst: it is slow
+    // The port list is slow: read it on a burst's first error and on its 10th.
+    if (error == QSerialPort::ResourceError
+        || ((m_errorBurst == 1 || m_errorBurst == 10) && !portListed()))
+        linkLost(m_port.errorString());
 }
 
 bool ScpiClient::portListed() const
@@ -137,17 +142,24 @@ bool ScpiClient::portListed() const
     return false;
 }
 
-void ScpiClient::dropPump()
+void ScpiClient::dropCookies(qint64 lo, qint64 hi)
 {
-    m_pumpQ.clear();
+    auto strip = [lo, hi](std::deque<Task> &q) {
+        std::deque<Task> keep;
+        for (Task &t : q)
+            if (t.cookie < lo || t.cookie >= hi)
+                keep.push_back(std::move(t));
+        q.swap(keep);
+    };
+    strip(m_queue);
+    strip(m_pumpQ);
 }
 
 void ScpiClient::checkAlive()
 {
-    // The app polls SYST:MODE? every 2 s: an open link silent for 20 s is dead, even when the
-    // OS keeps a stale handle under the same port name (Windows 7 after a re-enumeration).
-    if (m_port.isOpen() && !m_dtrTimer.isActive() && m_lastRx.isValid() && m_lastRx.elapsed() > 20000)
-        linkLost(tr("no answer from the meter for 20 s"));
+    // Silent past the longest firmware wait: dead even when the OS keeps the handle.
+    if (m_port.isOpen() && !m_dtrTimer.isActive() && m_lastRx.isValid() && m_lastRx.elapsed() > kSilentMs)
+        linkLost(tr("no answer from the meter"));
 }
 
 void ScpiClient::commandThenClose(const QString &cmd)
@@ -236,13 +248,17 @@ bool ScpiClient::writeTask(Task &t)
     const QByteArray bytes = (t.cmd + QLatin1Char('\n')).toUtf8();
     if (m_port.write(bytes) < 0) {
         emit traffic(QStringLiteral("! write failed: %1").arg(m_port.errorString()));
-        if (t.closeAfter || !portListed()) // a mode switch on a dead port: reconnect anyway
+        // A stale handle (Windows 7 after the meter re-enumerated) fails every write, and the
+        // mode poll writes every 2 s. A mode switch on a dead port reconnects at once.
+        ++m_writeFails;
+        if (t.closeAfter || m_writeFails >= 3 || (m_writeFails == 1 && !portListed()))
             QTimer::singleShot(0, this, [this, gen = m_openGen] {
                 if (gen == m_openGen && m_port.isOpen())
                     linkLost(tr("write failed"));
             });
         return false;
     }
+    m_writeFails = 0;
     m_wireQueued += bytes.size();
     t.writeEnd = m_wireQueued;
     return true;
@@ -261,6 +277,8 @@ void ScpiClient::pump()
         t.fromUi = true;
         m_rx.clear();
         if (!writeTask(t)) {
+            if (!t.closeAfter)
+                m_queue.push_front(std::move(t)); // retried, not lost
             if (m_port.isOpen() && (!m_queue.empty() || !m_pumpQ.empty()))
                 QTimer::singleShot(50, this, &ScpiClient::pump);
             return;
@@ -281,6 +299,7 @@ void ScpiClient::pump()
         if (first)
             m_rx.clear();
         if (!writeTask(t)) {
+            m_pumpQ.push_front(std::move(t));
             if (m_port.isOpen() && (!m_queue.empty() || !m_pumpQ.empty()))
                 QTimer::singleShot(50, this, &ScpiClient::pump);
             return;
@@ -320,8 +339,8 @@ void ScpiClient::onReadyRead()
             m_resync = false;
             m_resyncTimer.stop();
             m_rx.clear();
-            m_port.write("*ESE 0\n");
-            m_wireQueued += 7;
+            if (m_port.write("*ESE 0\n") >= 0)
+                m_wireQueued += 7;
             emit traffic(QStringLiteral(". resync done, link clean"));
             pump();
         }

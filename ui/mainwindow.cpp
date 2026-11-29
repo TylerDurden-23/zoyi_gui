@@ -155,6 +155,7 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, QWidget *parent)
                                  6000);
         // The meter restarts its USB link for the new mode; Reconnect finds the new one and
         // SYST:MODE? picks the page.
+        m_modeSwitching = true; // until this link closes
         emit wantModeSwitch(QStringLiteral("SYST:MODE %1").arg(want));
     });
     tlay->insertWidget(1, m_mode);
@@ -366,7 +367,6 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, QWidget *parent)
     // 5: the pump starts once SYST:MODE? says SCOP (setMeterMode).
     connect(this, &MainWindow::wantPumpStart, m_pump, &FramePump::start);
     connect(this, &MainWindow::wantPumpStop, m_pump, &FramePump::stop);
-    connect(this, &MainWindow::wantPumpStop, m_client, &ScpiClient::dropPump);
     connect(m_client, &ScpiClient::closed, m_pump, &FramePump::stop);
     connect(m_client, &ScpiClient::failed, m_pump, &FramePump::stop);
 
@@ -658,6 +658,7 @@ void MainWindow::onClosed()
     m_gen->setActive(false);
     m_capTimer->stop();
     m_modePoll->stop();
+    m_modeSwitching = false;
     m_analysis->reset();
     m_analysisAct->setEnabled(false);
     m_capsShown.clear();
@@ -768,15 +769,18 @@ void MainWindow::onPumpReply(int tag, const QString &text, const QByteArray &raw
         const QString t = text.trimmed().toUpper();
         if (t == QLatin1String("SCOP") || t == QLatin1String("DMM") || t == QLatin1String("GEN")) {
             setMeterMode(t);
-            const QSignalBlocker b(m_mode); // a switch that never reached the meter
-            m_mode->setCurrentIndex(qMax(0, m_mode->findData(t)));
+            if (!m_modeSwitching) { // a switch that never reached the meter: show the real mode
+                const QSignalBlocker b(m_mode);
+                m_mode->setCurrentIndex(qMax(0, m_mode->findData(t)));
+            }
         }
     } else if (tag == 4) {
         DeviceCaps caps;
         caps.parseCap(text);
-        if (caps.cap)
-            m_capTimer->stop(); // else the retry asks again (a stray line, an older firmware's NAN)
-        onCaps(caps);
+        if (caps.cap) { // else the retry asks again; a stray line must not undo the pump's caps
+            m_capTimer->stop();
+            onCaps(caps);
+        }
     } else if (tag >= DmmPanel::kTagFirst && tag <= DmmPanel::kTagLast) {
         m_dmm->onReply(tag, text);
     } else if (tag >= GenPanel::kTagFirst && tag <= GenPanel::kTagLast) {

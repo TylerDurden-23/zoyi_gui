@@ -105,6 +105,7 @@ private:
     QTimer *m_capTimer = nullptr;  // SYST:CAP? retry until it answers
     QTimer *m_modePoll = nullptr;  // SYST:MODE? every 2 s: a change on the meter keeps the link
     int m_capTries = 0;
+    bool m_modeSwitching = false;  // SYST:MODE sent, link not yet closed: the poll leaves the box alone
     bool m_clean = false;          // Clean view active
     QByteArray m_normalState;      // dock layout saved before Clean/DMM/GEN hide
     class QDockWidget *m_leftDock = nullptr;

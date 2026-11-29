@@ -60,7 +60,7 @@ public slots:
     void command(const QString &cmd, qint64 cookie = 0); // set-style, no reply
     // A set after which the meter restarts its USB link (SYST:MODE): close once written.
     void commandThenClose(const QString &cmd);
-    void dropPump(); // the meter left SCOP on the same link: no queued scope traffic
+    void dropCookies(qint64 lo, qint64 hi); // queued tasks with lo <= cookie < hi (FramePump::stop)
     void query(const QString &cmd, qint64 cookie = 0);   // '?'-style, reply expected
 
     // Direct calls only (same thread as this object): reply style + echo
@@ -128,11 +128,13 @@ private:
     bool m_resync = false;
     int m_resyncTok = 170; // cycles 171..254, unlikely as a stale reply
     int m_resyncHits = 0;  // consecutive "<tok>" lines seen
-    int m_resyncSilent = 0; // probes of this resync that got no marker
+    int m_resyncSilent = 0; // probes of this resync answered without the marker
     QElapsedTimer m_errorClock; // port errors logged within the last second
     int m_errorBurst = 0;
     QElapsedTimer m_lastRx;     // since the last byte from the meter
     unsigned m_openGen = 0;     // links opened: a delayed close targets its own
+    int m_writeFails = 0;       // failed writes in a row
+    static constexpr int kSilentMs = 210000; // past FRAM?/ENV?'s longest wait (1 s + 201 s record)
     bool m_losing = false; // linkLost running (close can raise errors)
     std::deque<Task> m_queue;    // UI lane: user commands, error checks
     std::deque<Task> m_pumpQ;    // pump lane: acquisition traffic

@@ -172,6 +172,8 @@ void FramePump::stop()
     if (!m_active)
         return;
     m_active = false;
+    if (m_client) // the link may stay up (DMM/GEN): no queued scope traffic after this
+        m_client->dropCookies(qint64(1) << 16, qint64(1) << 40);
     m_retry.stop();
     m_setupRetry.stop();
     m_watchdog.stop();
