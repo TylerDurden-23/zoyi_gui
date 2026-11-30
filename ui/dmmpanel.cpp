@@ -303,7 +303,7 @@ void DmmPanel::set(const QString &cmd)
 {
     if (!m_active)
         return;
-    emit wantSet(cmd);
+    emit wantSet(m_prefixed && !cmd.startsWith(QLatin1String("SYST:")) ? QStringLiteral("DMM:") + cmd : cmd);
     emit wantRequest(TRes, QStringLiteral("SYST:DMM:RES?"), false);
 }
 

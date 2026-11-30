@@ -26,6 +26,7 @@ public:
     static constexpr int kTagLast = 29;
 
     void setActive(bool on); // polling on/off (page shown and link up)
+    void setPrefixed(bool on) { m_prefixed = on; } // SYST:PAR ON: sets go out as DMM:<cmd>
     void onReply(int tag, const QString &text);
 
 signals:
@@ -44,6 +45,7 @@ private:
 
     QTimer *m_timer = nullptr;
     int m_tick = 0;
+    bool m_prefixed = false;
     bool m_active = false;
     int m_fn = -1;           // dmm::Function index, -1 unknown
     QVector<double> m_ranges; // full scales of the current function

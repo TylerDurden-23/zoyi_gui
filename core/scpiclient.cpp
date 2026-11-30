@@ -120,7 +120,7 @@ void ScpiClient::closePort()
         m_port.close(); // no clear(): it errors on a dead port
         emit traffic(QStringLiteral(". link down"));
     }
-    m_losing = false;
+    m_losing = m_closing = false;
     emit closed();
 }
 
@@ -209,6 +209,30 @@ void ScpiClient::checkAlive()
         linkLost(tr("no answer from the meter"));
 }
 
+void ScpiClient::leaveThenClose(const QString &cmd)
+{
+    if (!m_port.isOpen())
+        return;
+    m_queue.clear(); // nothing queued (a SYST:PAR ON, pump work) goes out after it
+    m_pumpQ.clear();
+    m_closing = true;
+    Task t;
+    t.cmd = cmd;
+    t.closeAfter = true; // written once the in-flight replies are in, so the meter parses it
+    m_queue.push_back(std::move(t));
+    const unsigned gen = m_openGen;
+    QTimer::singleShot(3000, this, [this, gen] { // a held FRAM?: close anyway
+        if (gen != m_openGen || !m_port.isOpen())
+            return;
+        const bool queued = !m_queue.empty() && m_queue.front().closeAfter;
+        const bool buffered = !m_inflight.empty() && m_inflight.back().closeAfter && m_port.bytesToWrite() > 0;
+        if (queued || buffered)
+            emit traffic(QStringLiteral("! meter busy: SYST:PAR OFF not sent"));
+        closePort();
+    });
+    pump();
+}
+
 void ScpiClient::commandThenClose(const QString &cmd)
 {
     if (!m_port.isOpen())
@@ -235,7 +259,7 @@ void ScpiClient::linkLost(const QString &why)
     m_inflight.clear();
     m_rx.clear();
     m_port.close();
-    m_losing = false;
+    m_losing = m_closing = false;
     emit traffic(QStringLiteral("! link lost: %1").arg(why));
     emit failed(why);
     emit closed();
@@ -313,6 +337,12 @@ void ScpiClient::pump()
 {
     if (!m_port.isOpen() || m_dtrTimer.isActive() || m_resync)
         return; // closed, still settling after open, or resyncing
+    if (m_closing) { // leaveThenClose: nothing but its OFF (error checks pushed ahead go)
+        while (!m_queue.empty() && !m_queue.front().closeAfter)
+            m_queue.pop_front();
+        if (m_queue.empty())
+            return;
+    }
 
     // UI lane first (user commands never wait behind frame traffic): one
     // task, alone on the wire, once the in-flight pump replies are in.
@@ -503,6 +533,8 @@ void ScpiClient::desyncResync(const QString &cmd, const char *why)
 
 void ScpiClient::startResync()
 {
+    if (m_closing)
+        return; // nothing after the leave's OFF: the port closes anyway
     m_resync = true;
     m_resyncSilent = 0;
     emit traffic(QStringLiteral(". resync: holding the queues until the link is clean"));

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QElapsedTimer>
 #include <QMainWindow>
 
 class QComboBox;
@@ -30,6 +31,7 @@ public:
 signals:
     void wantOpen(const QString &port);
     void wantClose();
+    void wantLeave(const QString &cmd); // ScpiClient::leaveThenClose
     void wantModeSwitch(const QString &cmd); // ScpiClient::commandThenClose
     void wantCommand(const QString &cmd, qint64 cookie);
     void wantQuery(const QString &cmd, qint64 cookie);
@@ -78,6 +80,21 @@ private:
     class QMenu *m_saveMenu = nullptr;
     class QAction *m_deviceAct = nullptr;
     class QAction *m_autoReAct = nullptr;
+    class QAction *m_parAct = nullptr; // SYST:PAR ON: mode changes keep the link (OpenOSC 0.22.10+)
+    bool m_parallel = false;  // SYST:PAR? answered 1 on this link
+    bool m_parTried = false;  // SYST:PAR ON sent on this link
+    bool m_parOurs = false;   // ours (kept over auto-reconnects): only then does Disconnect turn it off
+    int m_parZeros = 0;       // 0 replies since our ON (the first may predate it)
+    int m_parTick = 0;        // poll ticks: SYST:PAR? re-read every 5th while following
+    bool m_parKnown = false;  // SYST:PAR? answered (0, 1 or not served) on this link
+    int m_parAsks = 0;        // SYST:PAR? sent on this link (retried by the 2 s poll)
+    bool leaveParallel();     // SYST:PAR OFF then close, if this app may have turned it on
+    bool m_quitting = false;  // window close waits for leaveParallel's close
+    bool m_leaving = false;   // SYST:PAR OFF queued, port not closed yet
+    bool m_forceQuit = false; // quit's 4 s fallback ran out
+    void updateModeTip();
+    QString m_modeWant;       // a parallel-mode switch on its way: the poll leaves the box alone
+    QElapsedTimer m_modeWantClock;
     QTimer *m_reTimer = nullptr;
     bool m_userClose = false;  // Disconnect pressed: no auto reconnect
     QString m_lastPort;        // port of the last good link
