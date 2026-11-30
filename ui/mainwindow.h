@@ -91,6 +91,7 @@ private:
     class QAction *m_deviceAct = nullptr;
     class QAction *m_autoReAct = nullptr;
     class QAction *m_parAct = nullptr; // SYST:PAR ON: mode changes keep the link (OpenOSC 0.22.10+)
+    class QAction *m_allPortsAct = nullptr; // list every serial port, not only ZOYI meters
     bool m_parallel = false;  // SYST:PAR? answered 1 on this link
     bool m_parTried = false;  // SYST:PAR ON sent on this link
     bool m_parOurs = false;   // ours (kept over auto-reconnects): only then does Disconnect turn it off
@@ -157,6 +158,7 @@ private:
     bool m_online = false;
     QString m_port;
     QString m_idn; // *IDN? of this link
+    QString m_cliPort; // named on the command line: listed and opened even if not a ZOYI port
     McpServer *m_mcp = nullptr;
     class QAction *m_mcpAct = nullptr;
     qint64 m_cookie = 0;

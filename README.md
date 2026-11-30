@@ -83,6 +83,11 @@ from the toolbar (it shows up as a COM port on Windows, `/dev/cu.usbmodem...`
 on macOS and `/dev/ttyACM...` on Linux). With Auto-reconnect on, the app finds
 the meter again after a mode change or an unplug.
 
+The port list shows only ZOYI meters. To pick another port (an unusual
+adapter or a meter the app doesn't recognise), turn on **... → Show all serial
+ports**. At startup the app connects by itself only to a ZOYI meter or to a
+port named on the command line, never to some other device's serial port.
+
 You can also pass the port on the command line to connect straight away:
 
     zoyi_gui COM5

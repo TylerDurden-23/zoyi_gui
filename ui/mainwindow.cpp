@@ -69,6 +69,7 @@ const qint16 kZoyiPid = 0x572A;
 MainWindow::MainWindow(const QString &autoPort, bool verbose, int mcpPort, QWidget *parent)
     : QMainWindow(parent)
     , m_verbose(verbose)
+    , m_cliPort(autoPort)
 {
     setWindowTitle(tr("ZOYI ZT703S / ZT706S - zoyi_gui %1").arg(QLatin1String(ZOYI_GUI_VERSION)));
     resize(1440, 900);
@@ -140,6 +141,10 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, int mcpPort, QWidg
         m_parAct = menu->addAction(tr("Keep the link on mode changes"));
         m_parAct->setCheckable(true);
         m_parAct->setChecked(false);
+        m_allPortsAct = menu->addAction(tr("Show all serial ports"));
+        m_allPortsAct->setCheckable(true);
+        m_allPortsAct->setToolTip(tr("List every serial port, not only ZOYI meters. The app connects at startup "
+                                     "only to a ZOYI meter or a port named on the command line."));
         m_parAct->setToolTip(tr("SYST:PAR ON (OpenOSC 0.22.10 or later): Scope, DMM and Generator share one "
                                 "session, so a mode change keeps the USB link. Parallel mode belongs to the meter: "
                                 "Disconnect and quit turn off one this app turned on (never one found on), but a "
@@ -531,6 +536,11 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, int mcpPort, QWidg
         });
         m_autoReAct->setChecked(s.value(QStringLiteral("link/reconnect"), true).toBool());
         m_parAct->setChecked(s.value(QStringLiteral("link/parallel"), false).toBool());
+        m_allPortsAct->setChecked(s.value(QStringLiteral("link/allPorts"), false).toBool());
+        connect(m_allPortsAct, &QAction::toggled, this, [this](bool on) {
+            QSettings().setValue(QStringLiteral("link/allPorts"), on);
+            refreshPorts();
+        });
         const quint16 port = quint16(mcpPort > 0 ? mcpPort : s.value(QStringLiteral("mcp/port"), 8765).toInt());
         connect(m_mcpAct, &QAction::toggled, this, [this, port](bool on) {
             setMcp(on, port);
@@ -555,7 +565,9 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, int mcpPort, QWidg
         if (idx >= 0)
             m_ports->setCurrentIndex(idx);
     }
-    if (m_ports->count() > 0 && !m_ports->currentData().toString().isEmpty())
+    // Only a meter, or the port the command line named: never some other device's serial port.
+    const QString first = m_ports->currentData().toString();
+    if (!first.isEmpty() && (first == autoPort || m_ports->currentData(Qt::UserRole + 1).toBool()))
         QTimer::singleShot(250, this, &MainWindow::toggleConnect);
 }
 
@@ -700,22 +712,26 @@ MainWindow::~MainWindow()
 
 void MainWindow::refreshPorts()
 {
+    const QString keep = m_ports->currentData().toString();
     m_ports->clear();
-    // ZOYI CDC ports first, everything else after, in system order.
+    // ZOYI meters first; other ports only with Show all serial ports (or named on the command line).
     const auto ports = QSerialPortInfo::availablePorts();
-    for (const auto &p : ports) {
-        if (p.vendorIdentifier() == kZoyiVid && p.productIdentifier() == kZoyiPid) {
-            m_ports->insertItem(0, QStringLiteral("%1 - ZOYI %2")
-                                              .arg(p.portName(), p.description()),
-                                p.portName());
+    const auto zoyi = [](const QSerialPortInfo &p) {
+        return p.vendorIdentifier() == kZoyiVid && p.productIdentifier() == kZoyiPid;
+    };
+    for (const auto &p : ports)
+        if (zoyi(p)) {
+            m_ports->addItem(QStringLiteral("%1 - ZOYI %2").arg(p.portName(), p.description()), p.portName());
+            m_ports->setItemData(m_ports->count() - 1, true, Qt::UserRole + 1);
         }
-    }
-    for (const auto &p : ports) {
-        if (p.vendorIdentifier() == kZoyiVid && p.productIdentifier() == kZoyiPid)
-            continue;
-        m_ports->addItem(QStringLiteral("%1 - %2").arg(p.portName(), p.description()),
-                         p.portName());
-    }
+    for (const auto &p : ports)
+        if (!zoyi(p) && (m_allPortsAct->isChecked() || p.portName() == m_cliPort))
+            m_ports->addItem(QStringLiteral("%1 - %2").arg(p.portName(), p.description()), p.portName());
+    if (m_ports->count() == 0)
+        m_ports->addItem(m_allPortsAct->isChecked() ? tr("No serial ports") : tr("No ZOYI meter found"), QString());
+    const int idx = keep.isEmpty() ? -1 : m_ports->findData(keep);
+    if (idx >= 0)
+        m_ports->setCurrentIndex(idx);
 }
 
 void MainWindow::toggleConnect()
