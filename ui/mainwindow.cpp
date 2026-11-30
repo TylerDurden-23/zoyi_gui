@@ -598,6 +598,8 @@ bool MainWindow::leaveParallel()
     emit wantPumpStop();
     emit wantLeave(QStringLiteral("SYST:PAR OFF")); // closes the port
     m_leaving = true;
+    if (m_parTried && !m_parKnown)
+        m_parOurs = true; // an unanswered ON: ours until the OFF is on the wire
     m_parallel = m_parTried = false; // m_parOurs stays until a link reads 0: the OFF can be lost
     m_dmm->setPrefixed(false);
     m_mode->setEnabled(false);

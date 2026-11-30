@@ -219,6 +219,7 @@ void ScpiClient::leaveThenClose(const QString &cmd)
     Task t;
     t.cmd = cmd;
     t.closeAfter = true; // written once the in-flight replies are in, so the meter parses it
+    t.leave = true;
     m_queue.push_back(std::move(t));
     const unsigned gen = m_openGen;
     QTimer::singleShot(3000, this, [this, gen] { // a held FRAM?: close anyway
@@ -649,7 +650,7 @@ void ScpiClient::drainAfterQuietNan(const QString &cmd)
 void ScpiClient::finishSet(const Task &done)
 {
     if (done.closeAfter) {
-        if (m_closing)
+        if (done.leave && m_port.bytesToWrite() == 0) // not on a reply timeout with it still buffered
             emit leaveSent();
         // Written: the meter restarts its USB link. Close this link (not a newer one) so
         // Reconnect finds the new one even where the OS keeps the old port open.

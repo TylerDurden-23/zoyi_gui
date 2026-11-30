@@ -101,6 +101,7 @@ private:
         QString drainFor;    // error check after a quiet NAN answer: its cmd
         bool fromUi = false; // UI lane (never pipelined)
         bool closeAfter = false; // commandThenClose
+        bool leave = false;      // leaveThenClose's OFF
         qint64 writeEnd = 0; // m_wireQueued after this task's write
     };
 
