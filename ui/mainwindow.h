@@ -82,6 +82,7 @@ private:
     class QAction *m_parAct = nullptr; // SYST:PAR ON: mode changes keep the link (OpenOSC 0.22.10+)
     bool m_parallel = false;  // SYST:PAR? answered 1 on this link
     bool m_parTried = false;  // SYST:PAR ON sent on this link
+    bool m_parOurs = false;   // ... and it took: only then does Disconnect turn it off
     bool m_parKnown = false;  // SYST:PAR? answered (0, 1 or not served) on this link
     int m_parAsks = 0;        // SYST:PAR? sent on this link (retried by the 2 s poll)
     void leaveParallel();     // SYST:PAR OFF written now, if this link may have turned it on

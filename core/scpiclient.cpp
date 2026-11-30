@@ -212,14 +212,16 @@ void ScpiClient::checkAlive()
 
 void ScpiClient::writeNow(const QString &cmd)
 {
-    if (!m_port.isOpen())
+    if (!m_port.isOpen() || m_losing)
         return;
     emit traffic(QStringLiteral("-> ") + cmd);
     const QByteArray bytes = (cmd + QLatin1Char('\n')).toUtf8();
     if (m_port.write(bytes) < 0)
         return;
     m_wireQueued += bytes.size();
+    m_direct = true; // the nested wait delivers readyRead: pump() must not write behind it
     m_port.waitForBytesWritten(500);
+    m_direct = false;
     QThread::msleep(400);
 }
 
@@ -325,8 +327,8 @@ bool ScpiClient::writeTask(Task &t)
 
 void ScpiClient::pump()
 {
-    if (!m_port.isOpen() || m_dtrTimer.isActive() || m_resync)
-        return; // closed, still settling after open, or resyncing
+    if (!m_port.isOpen() || m_dtrTimer.isActive() || m_resync || m_direct)
+        return; // closed, still settling after open, resyncing, or inside writeNow
 
     // UI lane first (user commands never wait behind frame traffic): one
     // task, alone on the wire, once the in-flight pump replies are in.
