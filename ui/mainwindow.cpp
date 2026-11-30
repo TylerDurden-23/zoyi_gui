@@ -366,6 +366,7 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, QWidget *parent)
     connect(this, &MainWindow::wantOpen, m_client, &ScpiClient::openPort);
     connect(this, &MainWindow::wantClose, m_client, &ScpiClient::closePort);
     connect(this, &MainWindow::wantLeave, m_client, &ScpiClient::leaveThenClose);
+    connect(m_client, &ScpiClient::leaveSent, this, [this] { m_parOurs = false; }); // a later ON is not ours
     connect(this, &MainWindow::wantModeSwitch, m_client, &ScpiClient::commandThenClose);
     connect(this, &MainWindow::wantCommand, m_client, &ScpiClient::command);
     connect(this, &MainWindow::wantQuery, m_client, &ScpiClient::query);
@@ -726,6 +727,8 @@ void MainWindow::onClosed()
     m_capTimer->stop();
     m_modePoll->stop();
     m_modeSwitching = false;
+    if (m_parTried && !m_parKnown)
+        m_parOurs = true; // an unanswered ON (it can re-enumerate the meter): ours on the next link
     m_parallel = m_parTried = m_parKnown = m_leaving = false;
     m_modeWant.clear();
     m_dmm->setPrefixed(false);

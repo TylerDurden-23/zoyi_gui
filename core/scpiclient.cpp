@@ -224,8 +224,10 @@ void ScpiClient::leaveThenClose(const QString &cmd)
     QTimer::singleShot(3000, this, [this, gen] { // a held FRAM?: close anyway
         if (gen != m_openGen || !m_port.isOpen())
             return;
-        if (!m_queue.empty() && m_queue.front().closeAfter)
-            emit traffic(QStringLiteral("! meter busy: %1 not sent").arg(m_queue.front().cmd));
+        const bool queued = !m_queue.empty() && m_queue.front().closeAfter;
+        const bool buffered = !m_inflight.empty() && m_inflight.back().closeAfter && m_port.bytesToWrite() > 0;
+        if (queued || buffered)
+            emit traffic(QStringLiteral("! meter busy: SYST:PAR OFF not sent"));
         closePort();
     });
     pump();
@@ -335,8 +337,12 @@ void ScpiClient::pump()
 {
     if (!m_port.isOpen() || m_dtrTimer.isActive() || m_resync)
         return; // closed, still settling after open, or resyncing
-    if (m_closing && (m_queue.empty() || !m_queue.front().closeAfter))
-        return; // leaveThenClose: nothing but its OFF
+    if (m_closing) { // leaveThenClose: nothing but its OFF (error checks pushed ahead go)
+        while (!m_queue.empty() && !m_queue.front().closeAfter)
+            m_queue.pop_front();
+        if (m_queue.empty())
+            return;
+    }
 
     // UI lane first (user commands never wait behind frame traffic): one
     // task, alone on the wire, once the in-flight pump replies are in.
@@ -643,6 +649,8 @@ void ScpiClient::drainAfterQuietNan(const QString &cmd)
 void ScpiClient::finishSet(const Task &done)
 {
     if (done.closeAfter) {
+        if (m_closing)
+            emit leaveSent();
         // Written: the meter restarts its USB link. Close this link (not a newer one) so
         // Reconnect finds the new one even where the OS keeps the old port open.
         const unsigned gen = m_openGen;

@@ -46,6 +46,7 @@ public:
     ~ScpiClient() override;
 
 signals:
+    void leaveSent(); // leaveThenClose's command is on the wire
     void opened(const QString &port);
     void closed();
     void failed(const QString &what); // link-level failure (link is down after)
