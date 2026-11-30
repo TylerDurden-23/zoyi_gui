@@ -88,6 +88,33 @@ You can also pass the port on the command line to connect straight away:
     zoyi_gui COM5
     zoyi_gui -v /dev/ttyACM0      (-v also prints the SCPI traffic)
 
+## MCP server
+
+The app can also act as an MCP (Model Context Protocol) server, so an AI
+assistant or a script on the same computer can use the meter through the app
+while you watch it. Turn on **... → MCP server**, or start the app with
+`--mcp` (or `--mcp=PORT`). It listens on `http://127.0.0.1:8765/mcp`
+(Streamable HTTP), on this computer only, and is off by default.
+
+Tools: `get_status`, `set_mode` (scope, dmm, generator), `dmm_read`,
+`dmm_set_function`, `dmm_log` (readings over up to 60 s with min/max/mean),
+`scope_measurements` (the readouts of the bottom bar), `screenshot` (PNG),
+and `scpi_query` / `scpi_command` for any other OpenOSC SCPI command.
+Firmware install, Recovery and `SYST:MODE` / `SYST:PAR` are refused; use
+`set_mode` to change modes. Commands go through the app's own queue and show
+in its console marked `(MCP)`.
+
+Client configuration, for clients that take a URL:
+
+    { "mcpServers": { "zoyi": { "type": "http", "url": "http://127.0.0.1:8765/mcp" } } }
+
+Clients that only start local programs can reach it through a bridge such as
+`npx mcp-remote http://127.0.0.1:8765/mcp`.
+
+Connect the meter in the app first. Without **Keep the link on mode changes**
+(OpenOSC 0.22.10 or later), a mode change restarts the meter's USB link and
+needs Auto-reconnect on.
+
 ## Other apps worth a look
 
 zoyi_gui talks to a live meter. Nikonist has written two apps that work with

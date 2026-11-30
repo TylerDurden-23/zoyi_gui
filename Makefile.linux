@@ -14,14 +14,14 @@
 
 QT_DIR   ?=
 ifeq ($(QT_DIR),)
-PKGS     := Qt6Widgets Qt6SerialPort
+PKGS     ?= Qt6Widgets Qt6SerialPort Qt6Network
 MOC      ?= $(shell pkg-config --variable=libexecdir Qt6Core)/moc
 QT_CFLAGS := $(shell pkg-config --cflags $(PKGS))
 QT_LIBS  := $(shell pkg-config --libs $(PKGS))
 else
 MOC      ?= $(QT_DIR)/libexec/moc
-QT_CFLAGS := -isystem $(QT_DIR)/include $(foreach m,QtCore QtGui QtWidgets QtSerialPort,-isystem $(QT_DIR)/include/$(m))
-QT_LIBS  := -L$(QT_DIR)/lib -Wl,-rpath,$(QT_DIR)/lib -lQt6SerialPort -lQt6Widgets -lQt6Gui -lQt6Core
+QT_CFLAGS := -isystem $(QT_DIR)/include $(foreach m,QtCore QtGui QtWidgets QtSerialPort QtNetwork,-isystem $(QT_DIR)/include/$(m))
+QT_LIBS  := -L$(QT_DIR)/lib -Wl,-rpath,$(QT_DIR)/lib -lQt6SerialPort -lQt6Network -lQt6Widgets -lQt6Gui -lQt6Core
 endif
 
 BUILD    ?= build/linux
@@ -35,7 +35,7 @@ LIBS     := $(QT_LIBS)
 SRCS := main.cpp $(wildcard core/*.cpp) $(wildcard ui/*.cpp)
 OBJS := $(patsubst %.cpp,$(BUILD)/%.o,$(SRCS))
 
-MOC_HEADERS := core/scpiclient.h core/framepump.h ui/mainwindow.h ui/waveview.h \
+MOC_HEADERS := core/scpiclient.h core/framepump.h core/mcpserver.h ui/mainwindow.h ui/waveview.h \
                ui/overview.h ui/controldock.h ui/measbar.h ui/dmmpanel.h ui/genpanel.h ui/analysispanel.h
 MOC_OBJS    := $(patsubst %.h,$(BUILD)/moc_%.o,$(MOC_HEADERS))
 

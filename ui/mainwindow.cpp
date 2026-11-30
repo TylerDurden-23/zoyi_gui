@@ -31,6 +31,7 @@
 #include <QImage>
 #include <QKeySequence>
 #include <QShortcut>
+#include <QSignalBlocker>
 #include <QStandardPaths>
 #include <QFont>
 #include <QHBoxLayout>
@@ -65,7 +66,7 @@ const qint16 kZoyiPid = 0x572A;
 
 } // namespace
 
-MainWindow::MainWindow(const QString &autoPort, bool verbose, QWidget *parent)
+MainWindow::MainWindow(const QString &autoPort, bool verbose, int mcpPort, QWidget *parent)
     : QMainWindow(parent)
     , m_verbose(verbose)
 {
@@ -144,6 +145,11 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, QWidget *parent)
                                 "Disconnect and quit turn off one this app turned on (never one found on), but a "
                                 "dropped link or a busy meter can leave it on. "
                                 "Takes effect on the next connect."));
+        menu->addSeparator();
+        m_mcpAct = menu->addAction(tr("MCP server"));
+        m_mcpAct->setCheckable(true);
+        m_mcpAct->setToolTip(tr("Lets AI assistants and scripts on this computer use the meter through this "
+                                "app (Model Context Protocol, http://127.0.0.1:PORT/mcp)"));
         m_more->setMenu(menu);
     }
     tlay->addWidget(m_more);
@@ -154,26 +160,8 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, QWidget *parent)
     m_mode->addItem(tr("DMM"), QStringLiteral("DMM"));
     m_mode->addItem(tr("Generator"), QStringLiteral("GEN"));
     m_mode->setToolTip(tr("Switch meter mode. The USB connection restarts on a change"));
-    connect(m_mode, QOverload<int>::of(&QComboBox::activated), this, [this](int i) {
-        const QString want = m_mode->itemData(i).toString();
-        if (!m_online || want == m_meterMode)
-            return;
-        if (m_parallel) { // one session for all modes: only the screen changes
-            statusBar()->showMessage(tr("Switching the meter to %1").arg(m_mode->itemText(i)), 4000);
-            m_modeWant = want;
-            m_modeWantClock.start();
-            emit wantSet(QStringLiteral("SYST:MODE %1").arg(want));
-            emit wantLatestRequest(5, QStringLiteral("SYST:MODE?"), false, QStringLiteral("mode"));
-            return;
-        }
-        statusBar()->showMessage(tr("Switching the meter to %1, the USB link restarts")
-                                     .arg(m_mode->itemText(i)),
-                                 6000);
-        // The meter restarts its USB link for the new mode; Reconnect finds the new one and
-        // SYST:MODE? picks the page.
-        m_modeSwitching = true; // until this link closes
-        emit wantModeSwitch(QStringLiteral("SYST:MODE %1").arg(want));
-    });
+    connect(m_mode, QOverload<int>::of(&QComboBox::activated), this,
+            [this](int i) { switchMode(m_mode->itemData(i).toString()); });
     tlay->insertWidget(1, m_mode);
     for (QPushButton *b : {m_run, m_arm, m_center, m_force, m_autoscale})
         b->setEnabled(false);
@@ -543,6 +531,17 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, QWidget *parent)
         });
         m_autoReAct->setChecked(s.value(QStringLiteral("link/reconnect"), true).toBool());
         m_parAct->setChecked(s.value(QStringLiteral("link/parallel"), false).toBool());
+        const quint16 port = quint16(mcpPort > 0 ? mcpPort : s.value(QStringLiteral("mcp/port"), 8765).toInt());
+        connect(m_mcpAct, &QAction::toggled, this, [this, port](bool on) {
+            QSettings().setValue(QStringLiteral("mcp/enabled"), on);
+            setMcp(on, port);
+        });
+        m_mcpAct->setText(tr("MCP server (port %1)").arg(port));
+        if (mcpPort > 0 || s.value(QStringLiteral("mcp/enabled"), false).toBool()) {
+            QSignalBlocker block(m_mcpAct);
+            m_mcpAct->setChecked(true);
+            setMcp(true, port);
+        }
     }
     refreshPorts();
     {
@@ -605,6 +604,86 @@ bool MainWindow::leaveParallel()
     m_connect->setEnabled(false);
     m_connect->setText(tr("Disconnecting"));
     return true;
+}
+
+void MainWindow::switchMode(const QString &want)
+{
+    const int i = m_mode->findData(want);
+    if (!m_online || i < 0 || want == m_meterMode)
+        return;
+    if (m_parallel) { // one session for all modes: only the screen changes
+        statusBar()->showMessage(tr("Switching the meter to %1").arg(m_mode->itemText(i)), 4000);
+        m_modeWant = want;
+        m_modeWantClock.start();
+        emit wantSet(QStringLiteral("SYST:MODE %1").arg(want));
+        emit wantLatestRequest(5, QStringLiteral("SYST:MODE?"), false, QStringLiteral("mode"));
+        return;
+    }
+    statusBar()->showMessage(tr("Switching the meter to %1, the USB link restarts")
+                                 .arg(m_mode->itemText(i)),
+                             6000);
+    // The meter restarts its USB link for the new mode; Reconnect finds the new one and
+    // SYST:MODE? picks the page.
+    m_modeSwitching = true; // until this link closes
+    emit wantModeSwitch(QStringLiteral("SYST:MODE %1").arg(want));
+}
+
+MainWindow::Status MainWindow::mcpStatus() const
+{
+    Status st;
+    st.online = m_online;
+    st.port = m_port;
+    st.idn = m_idn;
+    st.mode = m_meterMode;
+    st.parallel = m_parallel;
+    st.reconnect = m_autoReAct->isChecked();
+    return st;
+}
+
+bool MainWindow::mcpSwitchMode(const QString &mode, QString *why)
+{
+    if (!m_online || !m_mode->isEnabled()) {
+        *why = tr("The app cannot switch modes now (not connected, or a switch is under way).");
+        return false;
+    }
+    switchMode(mode);
+    return true;
+}
+
+bool MainWindow::mcpMeasurements(int ch, meas::Result &out, QString *why) const
+{
+    if (m_meterMode != QLatin1String("SCOP")) {
+        *why = tr("The meter is not in scope mode.");
+        return false;
+    }
+    return m_meas->shown(ch, out, why);
+}
+
+void MainWindow::setMcp(bool on, quint16 port)
+{
+    if (!on) {
+        if (m_mcp && m_mcp->running())
+            onTraffic(QStringLiteral(". MCP server stopped"));
+        if (m_mcp)
+            m_mcp->stop();
+        return;
+    }
+    if (!m_mcp) {
+        m_mcp = new McpServer(this, m_client, this);
+        connect(m_client, &ScpiClient::response, m_mcp, &McpServer::onResponse);
+        connect(m_client, &ScpiClient::rawResponse, m_mcp, &McpServer::onRawResponse);
+        connect(m_client, &ScpiClient::closed, m_mcp, &McpServer::onLinkDown);
+        connect(m_client, &ScpiClient::failed, m_mcp, &McpServer::onLinkDown);
+        connect(m_mcp, &McpServer::log, this, &MainWindow::onTraffic);
+    }
+    QString why;
+    if (m_mcp->start(port, &why)) {
+        onTraffic(QStringLiteral(". MCP server on %1").arg(m_mcp->url()));
+        return;
+    }
+    onTraffic(QStringLiteral("! MCP server: port %1: %2").arg(port).arg(why));
+    QSignalBlocker block(m_mcpAct);
+    m_mcpAct->setChecked(false);
 }
 
 void MainWindow::updateModeTip()
@@ -701,6 +780,7 @@ void MainWindow::onOpened(const QString &port)
 void MainWindow::onClosed()
 {
     m_online = false;
+    m_idn.clear();
     m_port.clear();
     m_modeTimer->stop();
     m_connect->setText(tr("Connect"));
@@ -1152,6 +1232,7 @@ void MainWindow::onResponse(qint64 cookie, const QString &cmd, const QString &an
 {
     Q_UNUSED(cookie);
     if (cmd == QLatin1String("*IDN?")) {
+        m_idn = answer.trimmed();
         // IDN: vendor,model,serial,version -> "COM28 - vendor version"
         const QStringList parts = answer.split(QLatin1Char(','));
         if (parts.size() >= 4 && !m_port.isEmpty())

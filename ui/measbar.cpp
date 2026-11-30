@@ -259,3 +259,15 @@ void MeasBar::setFrame(const WaveFrame &f)
     }
     paintValues();
 }
+
+bool MeasBar::shown(int ch, meas::Result &out, QString *why) const
+{
+    if (ch < 0 || ch > 1)
+        return false;
+    if (!m_on[ch] || !m_res[ch].valid) {
+        *why = !m_why[ch].isEmpty() ? m_why[ch] : tr("No measurements for this channel yet");
+        return false;
+    }
+    out = m_res[ch];
+    return true;
+}

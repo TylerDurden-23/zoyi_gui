@@ -13,10 +13,10 @@ command -v cygpath >/dev/null && QT_DIR=$(cygpath -u "$QT_DIR")
 BUILD=build/win7
 OUT=$BUILD/zoyi_gui-win7
 INC="-isystem $QT_DIR/include"
-for m in QtCore QtGui QtWidgets QtSerialPort; do INC="$INC -isystem $QT_DIR/include/$m"; done
+for m in QtCore QtGui QtWidgets QtSerialPort QtNetwork; do INC="$INC -isystem $QT_DIR/include/$m"; done
 CXXFLAGS="-std=c++17 -O2 -g -Wall -Wextra -DQT_NO_DEBUG -DZOYI_SHARED_QT -DUNICODE -D_UNICODE \
-  -DQT_CORE_LIB -DQT_GUI_LIB -DQT_WIDGETS_LIB -DQT_SERIALPORT_LIB $INC -I."
-MOC_HEADERS="core/scpiclient.h core/framepump.h ui/mainwindow.h ui/waveview.h \
+  -DQT_CORE_LIB -DQT_GUI_LIB -DQT_WIDGETS_LIB -DQT_SERIALPORT_LIB -DQT_NETWORK_LIB $INC -I."
+MOC_HEADERS="core/scpiclient.h core/framepump.h core/mcpserver.h ui/mainwindow.h ui/waveview.h \
   ui/overview.h ui/controldock.h ui/measbar.h ui/dmmpanel.h ui/genpanel.h ui/analysispanel.h"
 
 mkdir -p "$BUILD/moc" "$OUT"
@@ -34,9 +34,9 @@ for s in main.cpp core/*.cpp ui/*.cpp; do
     objs+=("$o")
 done
 g++ -mwindows -o "$OUT/zoyi_gui-win7.exe" "${objs[@]}" -L"$QT_DIR/lib" \
-    -lQt5SerialPort -lQt5Widgets -lQt5Gui -lQt5Core -ldbghelp
+    -lQt5SerialPort -lQt5Network -lQt5Widgets -lQt5Gui -lQt5Core -ldbghelp
 # The files it needs, copied by hand (windeployqt 5.15 did not find the platform plugin here).
-for d in Qt5Core Qt5Gui Qt5Widgets Qt5SerialPort; do cp "$QT_DIR/bin/$d.dll" "$OUT/"; done
+for d in Qt5Core Qt5Gui Qt5Widgets Qt5SerialPort Qt5Network; do cp "$QT_DIR/bin/$d.dll" "$OUT/"; done
 mkdir -p "$OUT/platforms" "$OUT/styles"
 cp "$QT_DIR/plugins/platforms/qwindows.dll" "$OUT/platforms/"
 cp "$QT_DIR/plugins/styles/qwindowsvistastyle.dll" "$OUT/styles/"

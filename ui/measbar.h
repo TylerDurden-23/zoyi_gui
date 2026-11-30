@@ -28,6 +28,8 @@ public slots:
     void setOnline(bool on);
     // Hardware counter (MEAS:FCNT?, trigger channel) at the right end.
     void setCounter(bool known, double hz, int quality, int channel);
+    // The readouts shown for channel 0/1 (MCP): false with the reason when it shows none.
+    bool shown(int ch, meas::Result &out, QString *why) const;
 
 protected:
     bool eventFilter(QObject *o, QEvent *e) override;

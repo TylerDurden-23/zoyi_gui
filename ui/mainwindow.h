@@ -3,6 +3,8 @@
 #include <QElapsedTimer>
 #include <QMainWindow>
 
+#include "core/mcpserver.h"
+
 class QComboBox;
 class QPushButton;
 class QPlainTextEdit;
@@ -20,11 +22,12 @@ struct DeviceCaps;
 // Main window: link toolbar (port picker, connect, status chip, IDN),
 // central waveform view (frame pump + plot), and a bottom SCPI console
 // dock that echoes client traffic and sends manual commands.
-class MainWindow : public QMainWindow {
+class MainWindow : public QMainWindow, public McpHost {
     Q_OBJECT
 public:
     explicit MainWindow(const QString &autoPort = QString(),
                         bool verbose = false,
+                        int mcpPort = 0, // > 0: start the MCP server on it
                         QWidget *parent = nullptr);
     ~MainWindow() override;
 
@@ -60,7 +63,14 @@ private slots:
     void sendManual();
     void onCaps(const DeviceCaps &caps); // SYST:CAP?: Analysis dock
 
+public:
+    Status mcpStatus() const override;
+    bool mcpSwitchMode(const QString &mode, QString *why) override;
+    bool mcpMeasurements(int ch, meas::Result &out, QString *why) const override;
+
 private:
+    void switchMode(const QString &want); // SCOP, DMM or GEN
+    void setMcp(bool on, quint16 port);
     void setChipState(const QString &cls, const QString &text);
     void setLinkChip(const QString &ledColor, const QString &text);
 
@@ -146,5 +156,8 @@ private:
     bool m_verbose = false;
     bool m_online = false;
     QString m_port;
+    QString m_idn; // *IDN? of this link
+    McpServer *m_mcp = nullptr;
+    class QAction *m_mcpAct = nullptr;
     qint64 m_cookie = 0;
 };

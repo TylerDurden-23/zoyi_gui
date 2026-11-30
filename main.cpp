@@ -155,19 +155,24 @@ int main(int argc, char **argv)
     QApplication::setFont(theme::sansFont());
     app.setStyleSheet(theme::stylesheet());
 
-    // zoyi_gui [-v] [COMxx]  - -v mirrors console traffic to stderr; a port
-    // name auto-connects at startup (test runs and scripted checks).
+    // zoyi_gui [-v] [--mcp[=PORT]] [COMxx]  - -v mirrors console traffic to stderr; --mcp starts
+    // the MCP server (default port 8765); a port name auto-connects at startup.
     QString autoPort;
     bool verbose = false;
+    int mcpPort = 0;
     for (int i = 1; i < argc; ++i) {
         const QString arg = QString::fromLocal8Bit(argv[i]);
         if (arg == QLatin1String("-v") || arg == QLatin1String("--verbose"))
             verbose = true;
+        else if (arg == QLatin1String("--mcp"))
+            mcpPort = 8765;
+        else if (arg.startsWith(QLatin1String("--mcp=")))
+            mcpPort = qBound(1, arg.mid(6).toInt(), 65535);
         else if (!arg.startsWith(QLatin1Char('-')))
             autoPort = arg;
     }
 
-    MainWindow win(autoPort, verbose);
+    MainWindow win(autoPort, verbose, mcpPort);
     win.show();
     return app.exec();
 }
