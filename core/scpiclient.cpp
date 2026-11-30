@@ -1,6 +1,7 @@
 #include "scpiclient.h"
 
 #include <QSerialPortInfo>
+#include <QThread>
 
 ScpiClient::ScpiClient(QObject *parent)
     : QObject(parent)
@@ -207,6 +208,19 @@ void ScpiClient::checkAlive()
     // Silent past the longest firmware wait: dead even when the OS keeps the handle.
     if (m_port.isOpen() && !m_dtrTimer.isActive() && m_lastRx.isValid() && m_lastRx.elapsed() > kSilentMs)
         linkLost(tr("no answer from the meter"));
+}
+
+void ScpiClient::writeNow(const QString &cmd)
+{
+    if (!m_port.isOpen())
+        return;
+    emit traffic(QStringLiteral("-> ") + cmd);
+    const QByteArray bytes = (cmd + QLatin1Char('\n')).toUtf8();
+    if (m_port.write(bytes) < 0)
+        return;
+    m_wireQueued += bytes.size();
+    m_port.waitForBytesWritten(500);
+    QThread::msleep(400);
 }
 
 void ScpiClient::commandThenClose(const QString &cmd)

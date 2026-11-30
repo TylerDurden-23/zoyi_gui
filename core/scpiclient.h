@@ -57,6 +57,9 @@ signals:
 public slots:
     void openPort(const QString &name);
     void closePort();
+    // Written at once, past both queues (SYST:PAR OFF on Disconnect or quit), then 400 ms for
+    // the meter to parse it: closing first resets its session. Behind a held FRAM? it is lost.
+    void writeNow(const QString &cmd);
     void command(const QString &cmd, qint64 cookie = 0); // set-style, no reply
     // A set after which the meter restarts its USB link (SYST:MODE): close once written.
     void commandThenClose(const QString &cmd);

@@ -144,7 +144,7 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, QWidget *parent)
         m_more->setMenu(menu);
     }
     tlay->addWidget(m_more);
-    // 5/6: meter mode. A change restarts the meter's USB link, Reconnect
+    // 5/6: meter mode. A change restarts the meter's USB link (not in SYST:PAR mode), Reconnect
     // brings it back and SYST:MODE? then picks the page.
     m_mode = new QComboBox(topbar);
     m_mode->addItem(tr("Scope"), QStringLiteral("SCOP"));
@@ -436,8 +436,13 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, QWidget *parent)
     m_modePoll = new QTimer(this);
     m_modePoll->setInterval(2000);
     connect(m_modePoll, &QTimer::timeout, this, [this] {
-        if (m_online)
-            emit wantLatestRequest(5, QStringLiteral("SYST:MODE?"), false, QStringLiteral("mode"));
+        if (!m_online)
+            return;
+        emit wantLatestRequest(5, QStringLiteral("SYST:MODE?"), false, QStringLiteral("mode"));
+        if (!m_parKnown && m_parAsks < 5) { // a reply lost in the connect burst
+            ++m_parAsks;
+            emit wantLatestRequest(6, QStringLiteral("SYST:PAR?"), false, QStringLiteral("par"));
+        }
     });
     m_capTimer = new QTimer(this);
     m_capTimer->setInterval(3000);
@@ -552,6 +557,7 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, QWidget *parent)
 
 void MainWindow::closeEvent(QCloseEvent *event)
 {
+    leaveParallel(); // before the worker thread goes
     QSettings s;
     s.setValue(QStringLiteral("window/geometry"), saveGeometry());
     // Do not persist docks hidden by Clean view or DMM/GEN pages.
@@ -567,6 +573,22 @@ void MainWindow::closeEvent(QCloseEvent *event)
     m_reTimer->stop();
     m_modeTimer->stop();
     QMainWindow::closeEvent(event);
+}
+
+void MainWindow::leaveParallel()
+{
+    // Also after an unanswered SYST:PAR ON; OFF is always accepted when it is off.
+    if (!m_online || !(m_parallel || m_parTried))
+        return;
+    QMetaObject::invokeMethod(m_client, "writeNow", Qt::BlockingQueuedConnection,
+                              Q_ARG(QString, QStringLiteral("SYST:PAR OFF")));
+    m_parallel = m_parTried = false;
+}
+
+void MainWindow::updateModeTip()
+{
+    m_mode->setToolTip(m_parallel ? tr("Switch meter mode (parallel mode: the USB link stays)")
+                                  : tr("Switch meter mode. The USB connection restarts on a change"));
 }
 
 MainWindow::~MainWindow()
@@ -600,10 +622,8 @@ void MainWindow::toggleConnect()
     if (m_online) {
         m_userClose = true;
         m_reTimer->stop();
-        if (m_parallel)
-            emit wantModeSwitch(QStringLiteral("SYST:PAR OFF")); // leave the meter as found; closes once written
-        else
-            emit wantClose();
+        leaveParallel();
+        emit wantClose();
         return;
     }
     const QString port = m_ports->currentData().toString();
@@ -639,10 +659,11 @@ void MainWindow::onOpened(const QString &port)
     // with no SYST:MODE? (or a lost reply): scope after 2.5 s.
     m_meterMode.clear();
     emit wantRequest(3, QStringLiteral("SYST:MODE?"), false);
-    m_parallel = m_parTried = false;
+    m_parallel = m_parTried = m_parKnown = false;
+    m_parAsks = 1;
     m_dmm->setPrefixed(false);
-    if (m_parAct->isChecked())
-        emit wantRequest(6, QStringLiteral("SYST:PAR?"), false); // NAN or an error: not served
+    updateModeTip();
+    emit wantRequest(6, QStringLiteral("SYST:PAR?"), false); // even with the option off: it may be on
     m_modeTimer->start(2500);
     // 4: what the firmware serves, in any mode (the pump probes it only in scope mode);
     // asked again every 3 s until it answers (a reply lost in the connect burst).
@@ -681,9 +702,10 @@ void MainWindow::onClosed()
     m_capTimer->stop();
     m_modePoll->stop();
     m_modeSwitching = false;
-    m_parallel = false;
+    m_parallel = m_parTried = m_parKnown = false;
     m_modeWant.clear();
     m_dmm->setPrefixed(false);
+    updateModeTip();
     m_analysis->reset();
     m_analysisAct->setEnabled(false);
     m_capsShown.clear();
@@ -794,7 +816,7 @@ void MainWindow::onPumpReply(int tag, const QString &text, const QByteArray &raw
         const QString t = text.trimmed().toUpper();
         if (t == QLatin1String("SCOP") || t == QLatin1String("DMM") || t == QLatin1String("GEN")) {
             setMeterMode(t);
-            if (t == m_modeWant || (!m_modeWant.isEmpty() && m_modeWantClock.elapsed() > 3000))
+            if (t == m_modeWant || (!m_modeWant.isEmpty() && m_modeWantClock.elapsed() > 10000)) // DMM power-on waits
                 m_modeWant.clear();
             if (!m_modeSwitching && m_modeWant.isEmpty()) { // a switch that never reached the meter: show the real mode
                 const QSignalBlocker b(m_mode);
@@ -803,14 +825,25 @@ void MainWindow::onPumpReply(int tag, const QString &text, const QByteArray &raw
         }
     } else if (tag == 6) {
         const QString t = text.trimmed();
-        if (t == QLatin1String("1")) {
+        if (t == QLatin1String("1")) { // on (by us, or left on): follow it whatever the option says
+            m_parKnown = true;
+            if (!m_parallel)
+                onTraffic(QStringLiteral(". parallel mode: mode changes keep the link"));
             m_parallel = true;
             m_dmm->setPrefixed(true); // unprefixed DMM commands follow the session's profile only
-            onTraffic(QStringLiteral(". parallel mode: mode changes keep the link"));
-        } else if (t == QLatin1String("0") && !m_parTried && m_parAct->isChecked()) {
-            m_parTried = true; // from the DMM profile the meter may re-enumerate: the next link asks again
-            emit wantSet(QStringLiteral("SYST:PAR ON"));
-            emit wantRequest(6, QStringLiteral("SYST:PAR?"), false);
+            updateModeTip();
+        } else if (t == QLatin1String("0")) {
+            m_parKnown = true;
+            // From the DMM profile the meter may re-enumerate: only with auto-reconnect to follow.
+            const bool safe = m_meterMode == QLatin1String("SCOP") || m_autoReAct->isChecked();
+            if (!m_parTried && m_parAct->isChecked() && safe) {
+                m_parTried = true;
+                emit wantSet(QStringLiteral("SYST:PAR ON"));
+                emit wantRequest(6, QStringLiteral("SYST:PAR?"), false);
+            }
+        } else if (!m_parKnown) { // NAN: not served; clear its -113 before a panel's error check
+            m_parKnown = true;
+            emit wantSet(QStringLiteral("*CLS"));
         }
     } else if (tag == 4) {
         DeviceCaps caps;
