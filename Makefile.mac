@@ -41,13 +41,16 @@ SDK       := $(shell xcrun --show-sdk-path)
 # LC_BUILD_VERSION minos), so the app states it instead of failing to load.
 QT_MODS   := QtCore QtGui QtWidgets QtSerialPort
 MACOS_MIN := $(or $(shell for f in $(QT_MODS); do otool -l $(QT_FW)/$$f.framework/$$f | awk '/minos/ {print $$2; exit}'; done | sort -t. -k1,1n -k2,2n | tail -1),12.0)
+# ARCHS="arm64 x86_64" builds one binary for Apple Silicon and Intel Macs (official Qt is universal).
+ARCHS     ?=
+ARCHFLAGS := $(foreach a,$(ARCHS),-arch $(a))
 CXX       := clang++
-CXXFLAGS  := -std=c++17 -O2 -g -Wall -Wextra -mmacosx-version-min=$(MACOS_MIN) \
+CXXFLAGS  := -std=c++17 -O2 -g -Wall -Wextra -mmacosx-version-min=$(MACOS_MIN) $(ARCHFLAGS) \
              -nostdinc++ -isystem $(SDK)/usr/include/c++/v1 \
              -DQT_NO_DEBUG -DQT_CORE_LIB -DQT_GUI_LIB -DQT_WIDGETS_LIB \
              -DQT_SERIALPORT_LIB \
              -F$(QT_FW) $(QT_INCS) -I.
-LDFLAGS   := -mmacosx-version-min=$(MACOS_MIN) -F$(QT_FW) \
+LDFLAGS   := -mmacosx-version-min=$(MACOS_MIN) $(ARCHFLAGS) -F$(QT_FW) \
              -framework QtWidgets -framework QtGui -framework QtCore \
              -framework QtSerialPort \
              -Wl,-rpath,$(QT_FW)
