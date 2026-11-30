@@ -366,7 +366,6 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, QWidget *parent)
     connect(this, &MainWindow::wantOpen, m_client, &ScpiClient::openPort);
     connect(this, &MainWindow::wantClose, m_client, &ScpiClient::closePort);
     connect(this, &MainWindow::wantLeave, m_client, &ScpiClient::leaveThenClose);
-    connect(m_client, &ScpiClient::leaveSent, this, [this] { m_parOurs = false; }); // a later ON is not ours
     connect(this, &MainWindow::wantModeSwitch, m_client, &ScpiClient::commandThenClose);
     connect(this, &MainWindow::wantCommand, m_client, &ScpiClient::command);
     connect(this, &MainWindow::wantQuery, m_client, &ScpiClient::query);
@@ -599,7 +598,7 @@ bool MainWindow::leaveParallel()
     emit wantLeave(QStringLiteral("SYST:PAR OFF")); // closes the port
     m_leaving = true;
     if (m_parTried && !m_parKnown)
-        m_parOurs = true; // an unanswered ON: ours until the OFF is on the wire
+        m_parOurs = true; // an unanswered ON: ours until a link reads 0
     m_parallel = m_parTried = false; // m_parOurs stays until a link reads 0: the OFF can be lost
     m_dmm->setPrefixed(false);
     m_mode->setEnabled(false);

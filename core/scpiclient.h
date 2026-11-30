@@ -46,7 +46,6 @@ public:
     ~ScpiClient() override;
 
 signals:
-    void leaveSent(); // leaveThenClose's command is on the wire
     void opened(const QString &port);
     void closed();
     void failed(const QString &what); // link-level failure (link is down after)
@@ -100,8 +99,7 @@ private:
         QString key;         // coalesce key (empty = never replaced)
         QString drainFor;    // error check after a quiet NAN answer: its cmd
         bool fromUi = false; // UI lane (never pipelined)
-        bool closeAfter = false; // commandThenClose
-        bool leave = false;      // leaveThenClose's OFF
+        bool closeAfter = false; // commandThenClose, leaveThenClose
         qint64 writeEnd = 0; // m_wireQueued after this task's write
     };
 
