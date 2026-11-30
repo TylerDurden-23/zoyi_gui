@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QElapsedTimer>
 #include <QMainWindow>
 
 class QComboBox;
@@ -78,6 +79,11 @@ private:
     class QMenu *m_saveMenu = nullptr;
     class QAction *m_deviceAct = nullptr;
     class QAction *m_autoReAct = nullptr;
+    class QAction *m_parAct = nullptr; // SYST:PAR ON: mode changes keep the link (OpenOSC 0.22.10+)
+    bool m_parallel = false;  // SYST:PAR? answered 1 on this link
+    bool m_parTried = false;  // SYST:PAR ON sent on this link
+    QString m_modeWant;       // a parallel-mode switch on its way: the poll leaves the box alone
+    QElapsedTimer m_modeWantClock;
     QTimer *m_reTimer = nullptr;
     bool m_userClose = false;  // Disconnect pressed: no auto reconnect
     QString m_lastPort;        // port of the last good link
