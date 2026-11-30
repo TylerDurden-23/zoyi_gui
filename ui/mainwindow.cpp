@@ -198,18 +198,7 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, int mcpPort, QWidg
 
     m_reTimer = new QTimer(this);
     m_reTimer->setInterval(1500);
-    connect(m_reTimer, &QTimer::timeout, this, [this] {
-        if (m_online || m_userClose || !m_autoReAct->isChecked() || m_lastPort.isEmpty()) {
-            m_reTimer->stop();
-            return;
-        }
-        // Only when the port is back in the system list.
-        for (const auto &p : QSerialPortInfo::availablePorts())
-            if (p.portName() == m_lastPort) {
-                emit wantOpen(m_lastPort);
-                return;
-            }
-    });
+    connect(m_reTimer, &QTimer::timeout, this, &MainWindow::autoConnect);
 
     m_link = new QLabel(topbar);
     m_link->setObjectName(QStringLiteral("linkChip"));
@@ -537,6 +526,10 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, int mcpPort, QWidg
         m_autoReAct->setChecked(s.value(QStringLiteral("link/reconnect"), true).toBool());
         m_parAct->setChecked(s.value(QStringLiteral("link/parallel"), false).toBool());
         m_allPortsAct->setChecked(s.value(QStringLiteral("link/allPorts"), false).toBool());
+        connect(m_autoReAct, &QAction::toggled, this, [this](bool on) {
+            if (on && !m_online && !m_userClose)
+                m_reTimer->start();
+        });
         connect(m_allPortsAct, &QAction::toggled, this, [this](bool on) {
             QSettings().setValue(QStringLiteral("link/allPorts"), on);
             refreshPorts();
@@ -565,10 +558,11 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, int mcpPort, QWidg
         if (idx >= 0)
             m_ports->setCurrentIndex(idx);
     }
-    // Only a meter, or the port the command line named: never some other device's serial port.
-    const QString first = m_ports->currentData().toString();
-    if (!first.isEmpty() && (first == autoPort || m_ports->currentData(Qt::UserRole + 1).toBool()))
+    // The port the command line named, else the only ZOYI meter (autoConnect), never another device.
+    if (!autoPort.isEmpty() && m_ports->currentData().toString() == autoPort)
         QTimer::singleShot(250, this, &MainWindow::toggleConnect);
+    else if (m_autoReAct->isChecked())
+        QTimer::singleShot(250, this, [this] { autoConnect(); m_reTimer->start(); });
 }
 
 void MainWindow::closeEvent(QCloseEvent *event)
@@ -710,6 +704,34 @@ MainWindow::~MainWindow()
     m_thread->wait(2000);
 }
 
+void MainWindow::autoConnect()
+{
+    if (m_online || m_userClose || !m_autoReAct->isChecked()) {
+        m_reTimer->stop();
+        return;
+    }
+    // The last port once it is back, else the one ZOYI meter: with several, the user picks.
+    QStringList zoyi;
+    for (const auto &p : QSerialPortInfo::availablePorts()) {
+        if (!m_lastPort.isEmpty() && p.portName() == m_lastPort) {
+            emit wantOpen(m_lastPort);
+            return;
+        }
+        if (p.vendorIdentifier() == kZoyiVid && p.productIdentifier() == kZoyiPid)
+            zoyi << p.portName();
+    }
+    if (!zoyi.contains(m_autoTried))
+        m_autoTried.clear(); // gone: try it again when it is back
+    if (zoyi.size() != 1 || zoyi.first() == m_autoTried)
+        return; // several meters, none, or this one failed to open already
+    m_autoTried = zoyi.first();
+    refreshPorts();
+    const int idx = m_ports->findData(zoyi.first());
+    if (idx >= 0)
+        m_ports->setCurrentIndex(idx);
+    emit wantOpen(zoyi.first());
+}
+
 void MainWindow::refreshPorts()
 {
     const QString keep = m_ports->currentData().toString();
@@ -769,6 +791,7 @@ void MainWindow::onOpened(const QString &port)
     m_deviceAct->setEnabled(true);
     m_mode->setEnabled(true);
     m_lastPort = port;
+    m_autoTried.clear();
     m_userClose = false;
     m_reTimer->stop();
     QSettings().setValue(QStringLiteral("link/port"), port);
@@ -833,7 +856,7 @@ void MainWindow::onClosed()
     m_analysis->reset();
     m_analysisAct->setEnabled(false);
     m_capsShown.clear();
-    if (!m_userClose && m_autoReAct->isChecked() && !m_lastPort.isEmpty())
+    if (!m_userClose && m_autoReAct->isChecked())
         m_reTimer->start();
     if (m_quitting)
         QTimer::singleShot(0, this, &QWidget::close);
@@ -918,7 +941,7 @@ void MainWindow::onFailed(const QString &what)
     const bool busy = w.contains(QLatin1String("denied")) || w.contains(QLatin1String("busy"))
                       || w.contains(QLatin1String("in use"));
     statusBar()->showMessage(busy ? tr("Port in use by another program") : what, 8000);
-    if (!m_userClose && m_autoReAct->isChecked() && !m_lastPort.isEmpty())
+    if (!m_userClose && m_autoReAct->isChecked())
         m_reTimer->start();
 }
 

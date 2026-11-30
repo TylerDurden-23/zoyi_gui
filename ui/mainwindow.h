@@ -53,6 +53,7 @@ private slots:
     void onPumpReply(int tag, const QString &text, const QByteArray &raw);
     void onAcqStatus(const QString &stat); // TRIG:STAT? -> chip + Run button
     void refreshPorts();
+    void autoConnect(); // the last port when it is back, else the only ZOYI meter
     void toggleConnect();
     void onOpened(const QString &port);
     void onClosed();
@@ -158,6 +159,7 @@ private:
     bool m_online = false;
     QString m_port;
     QString m_idn; // *IDN? of this link
+    QString m_autoTried; // autoConnect opened it once and it is still listed: not again
     QString m_cliPort; // named on the command line: listed and opened even if not a ZOYI port
     McpServer *m_mcp = nullptr;
     class QAction *m_mcpAct = nullptr;

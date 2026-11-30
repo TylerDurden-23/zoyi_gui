@@ -85,8 +85,10 @@ the meter again after a mode change or an unplug.
 
 The port list shows only ZOYI meters. To pick another port (an unusual
 adapter or a meter the app doesn't recognise), turn on **... → Show all serial
-ports**. At startup the app connects by itself only to a ZOYI meter or to a
-port named on the command line, never to some other device's serial port.
+ports**. With Auto-reconnect on, the app connects by itself when exactly one
+ZOYI meter is plugged in (at startup or later); with several, pick one. It
+never opens another device's serial port on its own, only a port named on
+the command line.
 
 You can also pass the port on the command line to connect straight away:
 
