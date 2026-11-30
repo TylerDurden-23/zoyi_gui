@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QElapsedTimer>
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -10,6 +11,7 @@
 #include <QPointer>
 #include <QString>
 #include <functional>
+#include <memory>
 
 #include "core/measure.h"
 
@@ -71,6 +73,14 @@ private:
     struct Pending {
         Reply reply;
         QTimer *timer = nullptr;
+        qint64 partner = 0; // the SYST:ERR? sent behind this command
+    };
+    struct Log { // dmm_log
+        QJsonArray rows;
+        QElapsedTimer clock;
+        qint64 lastSeq = -1, durationMs = 0;
+        int intervalMs = 500;
+        quint32 gen = 0;
     };
 
     void onConnection();
@@ -83,16 +93,18 @@ private:
     QJsonObject toolList() const;
     void callTool(const QString &name, const QJsonObject &args, const Result &result);
 
-    // One SCPI exchange through the client's UI lane: a query (wantsReply) or a set.
-    // quiet: no console echo by the client (this server logs the command itself).
-    void scpi(const QString &cmd, bool wantsReply, bool raw, bool quiet, int timeoutMs, const Reply &reply);
-    void track(qint64 cookie, const QString &cmd, int timeoutMs, const Reply &reply); // await a reply
+    // One SCPI exchange through the client's UI lane: a query (wantsReply) or a set, plus a
+    // SYST:ERR? right behind it when errReply is given. quiet: no echo by the client (logged here).
+    void scpi(const QString &cmd, bool wantsReply, bool raw, bool quiet, int timeoutMs, const Reply &reply,
+              const Reply &errReply = Reply());
+    void track(qint64 cookie, const QString &cmd, int timeoutMs, const QString &key, qint64 partner,
+               const Reply &reply);
+    void fail(qint64 cookie, const QString &why);
     // A set, then SYST:ERR?: the reply text is the error ("0,..." when none).
     void scpiSet(const QString &cmd, const Reply &reply);
     void dmmRead(const std::function<void(bool ok, const QJsonObject &reading, const QString &why)> &done);
-    void dmmLog(int samples, int intervalMs, qint64 lastSeq, QJsonArray *rows, qint64 started,
-                const Result &result);
-    void waitMode(const QString &want, int triesLeft, const Result &result);
+    void dmmLog(const std::shared_ptr<Log> &log, const Result &result);
+    void waitMode(const QString &want, int triesLeft, quint32 gen, const Result &result);
     bool dmmReachable(QString *why) const;
 
     McpHost *m_host;
@@ -101,7 +113,7 @@ private:
     QHash<QTcpSocket *, Conn> m_conns;
     QHash<qint64, Pending> m_pending;
     quint32 m_next = 0;
-    qint64 m_errCookie = 0; // scpiSet: the SYST:ERR? that goes with the next scpi()
+    quint32 m_gen = 0; // bumped by stop()
     quint16 m_port = 0;
     QByteArray m_session;
 };

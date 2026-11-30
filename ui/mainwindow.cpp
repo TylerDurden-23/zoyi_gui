@@ -533,8 +533,8 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, int mcpPort, QWidg
         m_parAct->setChecked(s.value(QStringLiteral("link/parallel"), false).toBool());
         const quint16 port = quint16(mcpPort > 0 ? mcpPort : s.value(QStringLiteral("mcp/port"), 8765).toInt());
         connect(m_mcpAct, &QAction::toggled, this, [this, port](bool on) {
-            QSettings().setValue(QStringLiteral("mcp/enabled"), on);
             setMcp(on, port);
+            QSettings().setValue(QStringLiteral("mcp/enabled"), m_mcpAct->isChecked()); // false if it failed
         });
         m_mcpAct->setText(tr("MCP server (port %1)").arg(port));
         if (mcpPort > 0 || s.value(QStringLiteral("mcp/enabled"), false).toBool()) {

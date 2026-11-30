@@ -97,12 +97,16 @@ while you watch it. Turn on **... → MCP server**, or start the app with
 (Streamable HTTP), on this computer only, and is off by default.
 
 Tools: `get_status`, `set_mode` (scope, dmm, generator), `dmm_read`,
-`dmm_set_function`, `dmm_log` (readings over up to 60 s with min/max/mean),
-`scope_measurements` (the readouts of the bottom bar), `screenshot` (PNG),
-and `scpi_query` / `scpi_command` for any other OpenOSC SCPI command.
-Firmware install, Recovery and `SYST:MODE` / `SYST:PAR` are refused; use
-`set_mode` to change modes. Commands go through the app's own queue and show
-in its console marked `(MCP)`.
+`dmm_set_function`, `dmm_log` (readings over up to 45 s with min/max/mean),
+`scope_measurements` (the readouts of the bottom bar), `screenshot` (PNG), and
+`scpi_query` / `scpi_command` for any other OpenOSC SCPI command. Firmware
+install and Recovery are refused, and so are the settings the app owns:
+`SYST:MODE` (use `set_mode`), `SYST:PAR` and the waveform transfer settings
+(`WAV:SOUR`, `STAR`, `STOP`, `POIN`, `MODE`, `FORM`). Commands go through the
+app's own queue and show in its console after an `MCP` line.
+
+[MCPGUIDE.md](MCPGUIDE.md) is a short guide for the model: paste it into the
+assistant's instructions or project notes.
 
 Client configuration, for clients that take a URL:
 

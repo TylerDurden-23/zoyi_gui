@@ -166,8 +166,13 @@ int main(int argc, char **argv)
             verbose = true;
         else if (arg == QLatin1String("--mcp"))
             mcpPort = 8765;
-        else if (arg.startsWith(QLatin1String("--mcp=")))
-            mcpPort = qBound(1, arg.mid(6).toInt(), 65535);
+        else if (arg.startsWith(QLatin1String("--mcp="))) {
+            bool ok = false;
+            const int port = arg.mid(6).toInt(&ok);
+            mcpPort = ok && port > 0 && port < 65536 ? port : 8765;
+            if (mcpPort != port)
+                std::fprintf(stderr, "--mcp: bad port '%s', using 8765\n", argv[i] + 6);
+        }
         else if (!arg.startsWith(QLatin1Char('-')))
             autoPort = arg;
     }

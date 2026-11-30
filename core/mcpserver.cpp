@@ -44,7 +44,8 @@ constexpr DmmFunction kDmm[] = {
 constexpr int kDmmCount = int(sizeof kDmm / sizeof *kDmm);
 // DataStatus order (OpenOSC include/openosc/data/status.hpp).
 const char *const kHealth[] = {"ok", "no_data", "busy", "bad_argument", "unsupported",
-                               "bad_packet", "overload", "stale", "io_error"};
+                               "bad_packet", "overload", "stale", "io_error", "timeout",
+                               "overflow", "hardware_error", "uncalibrated", "no_space", "no_reading"};
 constexpr int kHealthCount = int(sizeof kHealth / sizeof *kHealth);
 
 const char *measUnit(meas::Kind k)
@@ -58,36 +59,81 @@ const char *measUnit(meas::Kind k)
     }
 }
 
+// OpenOSC's Header::matches: each node any length from its uppercase short form to its long
+// form, case-insensitive. nodes > 0: only the first nodes of `actual` (a prefix match).
+bool headerIs(const QString &actual, const char *pattern, int nodes = 0)
+{
+    QStringList a = actual.split(QLatin1Char(':'), Qt::KeepEmptyParts);
+    while (!a.isEmpty() && a.first().isEmpty())
+        a.removeFirst(); // a leading ':'
+    const QStringList p = QString::fromLatin1(pattern).split(QLatin1Char(':'));
+    if (nodes > 0 && a.size() > p.size())
+        a = a.mid(0, p.size());
+    if (a.size() != p.size())
+        return false;
+    for (int i = 0; i < p.size(); ++i) {
+        const QString &n = p.at(i), &h = a.at(i);
+        int minimum = 0;
+        for (int k = 0; k < n.size(); ++k)
+            if (!n.at(k).isLower())
+                minimum = k + 1;
+        if (h.size() < minimum || h.size() > n.size() || n.left(h.size()).compare(h, Qt::CaseInsensitive))
+            return false;
+    }
+    return true;
+}
+
+// The command's header without a trailing '?'.
+QString headerOf(const QString &cmd, bool *query)
+{
+    QString h = cmd.trimmed().section(QRegularExpression(QStringLiteral("\\s")), 0, 0);
+    *query = h.endsWith(QLatin1Char('?'));
+    if (*query)
+        h.chop(1);
+    return h;
+}
+
 // Replies that are IEEE 488.2 blocks: read as text they would desync the link.
 bool blockQuery(const QString &cmd)
 {
-    static const QRegularExpression re(QStringLiteral(
-        "^:?(?:(?:DISP(?:LAY)?|HCOP(?:Y)?|MMEM(?:ORY)?|BODE)(?::[A-Z]+)*:DATA|"
-        "WAV(?:EFORM)?:(?:DATA|FRAM(?:E)?|ENV(?:ELOPE)?|SPEC(?:TRUM)?|VIEW)|"
-        "[A-Z:]*ARB[A-Z]*(?::[A-Z]+)*:DATA|DEC(?:ODE)?:RES(?:ULT)?)\\?"),
-        QRegularExpression::CaseInsensitiveOption);
-    return re.match(cmd.trimmed()).hasMatch();
+    static const char *const kBlocks[] = {"DISPlay:DATA", "HCOPy:DATA", "SOURce:ARBitrary:DATA",
+                                          "WAVeform:DATA", "WAVeform:SPECtrum", "WAVeform:FRAMe",
+                                          "WAVeform:ENVelope", "WAVeform:VIEW", "BODE:DATA",
+                                          "MMEMory:DATA", "DECode:DATA"};
+    bool query = false;
+    const QString h = headerOf(cmd, &query);
+    for (const char *b : kBlocks)
+        if (headerIs(h, b))
+            return true;
+    return false;
 }
 
-// Commands the generic tools refuse: firmware install, Recovery, and the link-level state the
-// window owns (mode, parallel session). set_mode switches modes.
+// Commands the generic tools refuse: firmware install, Recovery, the link-level state the window
+// owns (mode, parallel session) and the waveform window the scope view sets.
 QString refused(const QString &cmd)
 {
-    static const QRegularExpression rec(QStringLiteral("^:?SYST(?:EM)?:REC(?:OVERY)?(?::|\\s|$)"),
-                                        QRegularExpression::CaseInsensitiveOption);
-    static const QRegularExpression upl(QStringLiteral("^:?MMEM(?:ORY)?:UPL(?:OAD)?"),
-                                        QRegularExpression::CaseInsensitiveOption);
-    static const QRegularExpression mode(QStringLiteral("^:?SYST(?:EM)?:MODE(?:\\s|$)"),
-                                         QRegularExpression::CaseInsensitiveOption);
-    static const QRegularExpression par(QStringLiteral("^:?SYST(?:EM)?:PAR(?:ALLEL)?(?:\\s|$)"),
-                                        QRegularExpression::CaseInsensitiveOption);
-    const QString c = cmd.trimmed();
-    if (rec.match(c).hasMatch() || upl.match(c).hasMatch())
+    for (const QChar c : cmd)
+        if (c.unicode() < 0x20 || c.unicode() >= 0x7f || c == QLatin1Char(';'))
+            return QStringLiteral("Send exactly one command: printable ASCII, no ';' or control characters.");
+    bool query = false;
+    const QString h = headerOf(cmd, &query);
+    if (headerIs(h, "SYSTem:RECovery", 1) || headerIs(h, "MMEMory:UPLoad", 1))
         return QStringLiteral("Firmware install and Recovery are not available over MCP.");
-    if (mode.match(c).hasMatch())
+    if (query)
+        return QString();
+    if (headerIs(h, "SYSTem:MODE"))
         return QStringLiteral("Use the set_mode tool to change the meter mode.");
-    if (par.match(c).hasMatch())
-        return QStringLiteral("The parallel session is managed by the app (More > Parallel mode).");
+    if (headerIs(h, "SYSTem:PARallel"))
+        return QStringLiteral("The parallel session is managed by the app (More > Keep the link on mode changes).");
+    if (headerIs(h, "SYSTem:KEY")) {
+        const QString key = cmd.trimmed().section(QRegularExpression(QStringLiteral("\\s")), 1).section(QLatin1Char(','), 0, 0).trimmed().toUpper();
+        if (key == QLatin1String("MODE") || key == QLatin1String("REL"))
+            return QStringLiteral("SYST:KEY MODE and REL are refused (use set_mode; REL held can power the meter off).");
+    }
+    for (const char *w : {"WAVeform:SOURce", "WAVeform:STARt", "WAVeform:STOP", "WAVeform:POINts",
+                          "WAVeform:MODE", "WAVeform:FORMat"})
+        if (headerIs(h, w, 1))
+            return QStringLiteral("The app's scope view owns the waveform transfer settings.");
     return QString();
 }
 
@@ -177,6 +223,7 @@ QByteArray reason(int status)
 constexpr int kMaxHeader = 16 * 1024;
 constexpr int kMaxBody = 1024 * 1024;
 constexpr int kMaxBlock = 512 * 1024; // binary replies returned as base64
+constexpr int kMaxLogS = 45;          // dmm_log: under the common 60 s client request timeout
 
 } // namespace
 
@@ -215,6 +262,7 @@ bool McpServer::start(quint16 port, QString *why)
 
 void McpServer::stop()
 {
+    ++m_gen; // running tool chains end at their next step
     for (QTcpServer *s : m_servers)
         s->close();
     qDeleteAll(m_servers);
@@ -470,8 +518,9 @@ QJsonObject McpServer::toolList() const
                               {QStringLiteral("enum"), QJsonArray{1, 2}},
                               {QStringLiteral("description"), QStringLiteral("1 or 2; both when omitted")}};
     const QJsonObject seconds{{QStringLiteral("type"), QStringLiteral("number")},
-                              {QStringLiteral("minimum"), 1}, {QStringLiteral("maximum"), 60},
-                              {QStringLiteral("description"), QStringLiteral("How long to log, 1 to 60 s (default 10)")}};
+                              {QStringLiteral("minimum"), 1}, {QStringLiteral("maximum"), kMaxLogS},
+                              {QStringLiteral("description"),
+                               QStringLiteral("How long to log, 1 to %1 s (default 10)").arg(kMaxLogS)}};
     const QJsonObject interval{{QStringLiteral("type"), QStringLiteral("integer")},
                                {QStringLiteral("minimum"), 200}, {QStringLiteral("maximum"), 10000},
                                {QStringLiteral("description"),
@@ -506,12 +555,14 @@ QJsonObject McpServer::toolList() const
              QStringLiteral("A PNG image of the meter's screen."), schema(), true),
         tool("scpi_query", "SCPI query",
              QStringLiteral("Send one SCPI query (ending in ?) and return the reply. Binary block replies "
-                            "(DISP:DATA?, WAV:DATA?, ...) come back as base64. Firmware install, Recovery and "
-                            "SYST:MODE/SYST:PAR are refused."),
+                            "(DISP:DATA?, WAV:DATA?, ...) come back as base64. Firmware install and Recovery "
+                            "are refused."),
              schema({{QStringLiteral("command"), command}}, {QStringLiteral("command")}), true),
         tool("scpi_command", "SCPI command",
              QStringLiteral("Send one SCPI set command (no reply) and return the meter's error queue entry "
-                            "for it (0 = no error). Firmware install, Recovery and SYST:MODE/SYST:PAR are refused."),
+                            "for it (0 = no error). Refused: firmware install, Recovery, SYST:MODE (use set_mode), "
+                            "SYST:PAR and the waveform transfer settings WAV:SOUR/STAR/STOP/POIN/MODE/FORM, "
+                            "which the app's scope view owns."),
              schema({{QStringLiteral("command"), command}}, {QStringLiteral("command")}), false),
     }}};
 }
@@ -519,6 +570,22 @@ QJsonObject McpServer::toolList() const
 void McpServer::callTool(const QString &name, const QJsonObject &args, const Result &result)
 {
     const McpHost::Status st = m_host->mcpStatus();
+    if (name.startsWith(QLatin1String("scpi_"))) {
+        const QString cmd = args.value(QStringLiteral("command")).toString().trimmed();
+        const bool asQuery = name == QLatin1String("scpi_query");
+        bool query = false;
+        headerOf(cmd, &query);
+        QString no = refused(cmd);
+        if (cmd.isEmpty())
+            no = QStringLiteral("No command.");
+        else if (no.isEmpty() && asQuery != query)
+            no = asQuery ? QStringLiteral("A query has '?' after its header: use scpi_command for set commands.")
+                         : QStringLiteral("This is a query: use scpi_query.");
+        if (!no.isEmpty()) {
+            result(textResult(no, true));
+            return;
+        }
+    }
     const bool needsLink = name != QLatin1String("get_status");
     if (needsLink && !st.online) {
         result(textResult(QStringLiteral("The meter is not connected: connect it in the app first."), true));
@@ -559,7 +626,7 @@ void McpServer::callTool(const QString &name, const QJsonObject &args, const Res
             result(textResult(why, true));
             return;
         }
-        waitMode(want, 60, result); // 30 s: the DMM's power-on and a USB restart
+        waitMode(want, 60, m_gen, result); // 30 s: the DMM's power-on and a USB restart
     } else if (name == QLatin1String("dmm_read")) {
         QString why;
         if (!dmmReachable(&why)) {
@@ -594,7 +661,13 @@ void McpServer::callTool(const QString &name, const QJsonObject &args, const Res
             // Wait for a reading of the new function (switching takes up to a few seconds).
             auto tries = std::make_shared<int>(40);
             auto poll = std::make_shared<std::function<void()>>();
-            *poll = [this, result, index, tries, poll] {
+            const quint32 gen = m_gen;
+            *poll = [this, result, index, tries, poll, gen] {
+                if (gen != m_gen) {
+                    *poll = nullptr;
+                    result(textResult(QStringLiteral("The MCP server stopped."), true));
+                    return;
+                }
                 dmmRead([this, result, index, tries, poll](bool ok, const QJsonObject &reading, const QString &problem) {
                     const bool there = ok && reading.value(QStringLiteral("function")).toString()
                                                  == QLatin1String(kDmm[index].name);
@@ -619,11 +692,14 @@ void McpServer::callTool(const QString &name, const QJsonObject &args, const Res
             result(textResult(why, true));
             return;
         }
-        const double seconds = qBound(1.0, args.value(QStringLiteral("seconds")).toDouble(10), 60.0);
+        const double seconds = qBound(1.0, args.value(QStringLiteral("seconds")).toDouble(10), double(kMaxLogS));
         const int interval = qBound(200, args.value(QStringLiteral("interval_ms")).toInt(500), 10000);
-        const int samples = qMax(1, int(seconds * 1000 / interval)) + 1;
-        auto *rows = new QJsonArray;
-        dmmLog(samples, interval, -1, rows, QDateTime::currentMSecsSinceEpoch(), result);
+        auto log = std::make_shared<Log>();
+        log->intervalMs = interval;
+        log->durationMs = qint64(seconds * 1000);
+        log->clock.start();
+        log->gen = m_gen;
+        dmmLog(log, result);
     } else if (name == QLatin1String("scope_measurements")) {
         const int only = args.value(QStringLiteral("channel")).toInt(0);
         QJsonObject out;
@@ -672,47 +748,39 @@ void McpServer::callTool(const QString &name, const QJsonObject &args, const Res
              });
     } else if (name == QLatin1String("scpi_query") || name == QLatin1String("scpi_command")) {
         const QString cmd = args.value(QStringLiteral("command")).toString().trimmed();
-        const bool query = name == QLatin1String("scpi_query");
-        QString no = refused(cmd);
-        if (cmd.isEmpty() || cmd.contains(QLatin1Char('\n')) || cmd.contains(QLatin1Char(';')))
-            no = QStringLiteral("Send exactly one command (no ';' or line breaks).");
-        else if (query != cmd.contains(QLatin1Char('?')))
-            no = query ? QStringLiteral("A query ends in '?': use scpi_command for set commands.")
-                       : QStringLiteral("This is a query: use scpi_query.");
-        if (!no.isEmpty()) {
-            result(textResult(no, true));
-            return;
-        }
-        if (!query) {
+        const bool asQuery = name == QLatin1String("scpi_query");
+        emit log(QStringLiteral(". MCP %1: %2").arg(name, cmd));
+        if (!asQuery) {
             scpiSet(cmd, [result](bool ok, const QString &err, const QByteArray &) {
-                if (!ok)
-                    result(textResult(err, true));
-                else
-                    result(textResult(err, !err.startsWith(QLatin1Char('0'))));
+                result(textResult(err, !ok || !err.startsWith(QLatin1Char('0'))));
             });
             return;
         }
         const bool block = blockQuery(cmd);
-        scpi(cmd, true, block, block, block ? 15000 : 5000, [this, result, block](bool ok, const QString &text, const QByteArray &raw) {
-            if (!ok) {
-                result(textResult(text, true));
-            } else if (block) {
-                if (raw.size() > kMaxBlock)
-                    result(textResult(QStringLiteral("A %1-byte block: too large to return (limit %2).")
-                                          .arg(raw.size()).arg(kMaxBlock), true));
-                else
-                    result(jsonResult({{QStringLiteral("bytes"), raw.size()},
-                                       {QStringLiteral("base64"), QString::fromLatin1(raw.toBase64())}}));
-            } else if (text.trimmed() == QLatin1String("NAN")) {
-                // The meter queued an error for it: report that with the reply.
-                scpi(QStringLiteral("SYST:ERR?"), true, false, true, 5000,
-                     [result](bool, const QString &err, const QByteArray &) {
-                         result(textResult(QStringLiteral("NAN (%1)").arg(err.trimmed()), true));
-                     });
-            } else {
-                result(textResult(text.trimmed()));
-            }
-        });
+        // Not quiet: the client then leaves a NAN's error queued for the SYST:ERR? sent behind it.
+        auto first = std::make_shared<std::tuple<bool, QString, QByteArray>>(false, QString(), QByteArray());
+        scpi(cmd, true, block, false, block ? 15000 : 5000,
+             [first](bool ok, const QString &text, const QByteArray &raw) { *first = {ok, text, raw}; },
+             [result, block, first](bool errOk, const QString &err, const QByteArray &) {
+                 const bool ok = std::get<0>(*first);
+                 const QString text = std::get<1>(*first).trimmed();
+                 const QByteArray raw = std::get<2>(*first);
+                 const bool failed = errOk && !err.trimmed().startsWith(QLatin1Char('0'));
+                 if (!ok)
+                     result(textResult(text.isEmpty() ? err : text, true));
+                 else if (block && raw.isEmpty())
+                     result(textResult(QStringLiteral("NAN (%1)").arg(err.trimmed()), true));
+                 else if (block && raw.size() > kMaxBlock)
+                     result(textResult(QStringLiteral("A %1-byte block: too large to return (limit %2).")
+                                           .arg(raw.size()).arg(kMaxBlock), true));
+                 else if (block)
+                     result(jsonResult({{QStringLiteral("bytes"), raw.size()},
+                                        {QStringLiteral("base64"), QString::fromLatin1(raw.toBase64())}}));
+                 else if (text == QLatin1String("NAN") || failed)
+                     result(textResult(QStringLiteral("%1 (%2)").arg(text, err.trimmed()), true));
+                 else
+                     result(textResult(text));
+             });
     }
 }
 
@@ -728,8 +796,12 @@ bool McpServer::dmmReachable(QString *why) const
     return false;
 }
 
-void McpServer::waitMode(const QString &want, int triesLeft, const Result &result)
+void McpServer::waitMode(const QString &want, int triesLeft, quint32 gen, const Result &result)
 {
+    if (gen != m_gen) {
+        result(textResult(QStringLiteral("The MCP server stopped."), true));
+        return;
+    }
     const McpHost::Status st = m_host->mcpStatus();
     if (st.online && st.mode == want) {
         result(textResult(QStringLiteral("The meter is in %1 mode.")
@@ -743,7 +815,7 @@ void McpServer::waitMode(const QString &want, int triesLeft, const Result &resul
                                     : QStringLiteral("The USB link did not come back within 30 s."), true));
         return;
     }
-    QTimer::singleShot(500, this, [this, want, triesLeft, result] { waitMode(want, triesLeft - 1, result); });
+    QTimer::singleShot(500, this, [this, want, triesLeft, gen, result] { waitMode(want, triesLeft - 1, gen, result); });
 }
 
 void McpServer::dmmRead(const std::function<void(bool, const QJsonObject &, const QString &)> &done)
@@ -782,14 +854,13 @@ void McpServer::dmmRead(const std::function<void(bool, const QJsonObject &, cons
          });
 }
 
-void McpServer::dmmLog(int samples, int intervalMs, qint64 lastSeq, QJsonArray *rows, qint64 started,
-                       const Result &result)
+void McpServer::dmmLog(const std::shared_ptr<Log> &log, const Result &result)
 {
-    const auto finish = [rows, result](const QString &problem) {
+    const auto finish = [log, result](const QString &problem) {
         double lo = 0, hi = 0, sum = 0;
         int n = 0;
         QString unit, function;
-        for (const QJsonValue &v : *rows) {
+        for (const QJsonValue &v : log->rows) {
             const QJsonObject o = v.toObject();
             unit = o.value(QStringLiteral("unit")).toString();
             function = o.value(QStringLiteral("function")).toString();
@@ -804,102 +875,117 @@ void McpServer::dmmLog(int samples, int intervalMs, qint64 lastSeq, QJsonArray *
         }
         QJsonObject out{{QStringLiteral("function"), function},
                         {QStringLiteral("unit"), unit},
-                        {QStringLiteral("count"), rows->size()},
-                        {QStringLiteral("readings"), *rows}};
+                        {QStringLiteral("count"), log->rows.size()},
+                        {QStringLiteral("readings"), log->rows}};
         if (n)
             out.insert(QStringLiteral("summary"), QJsonObject{{QStringLiteral("minimum"), lo},
                                                               {QStringLiteral("maximum"), hi},
                                                               {QStringLiteral("mean"), sum / n}});
         if (!problem.isEmpty())
             out.insert(QStringLiteral("stopped"), problem);
-        delete rows;
         result(jsonResult(out));
     };
-    dmmRead([this, samples, intervalMs, lastSeq, rows, started, result, finish](bool ok, const QJsonObject &r,
-                                                                                const QString &problem) {
+    if (log->gen != m_gen) {
+        finish(QStringLiteral("The MCP server stopped."));
+        return;
+    }
+    dmmRead([this, log, finish, result](bool ok, const QJsonObject &r, const QString &problem) {
         if (!ok) {
             finish(problem);
             return;
         }
-        qint64 seq = lastSeq;
-        const qint64 now = QDateTime::currentMSecsSinceEpoch();
-        if (r.value(QStringLiteral("sequence")).toVariant().toLongLong() != lastSeq) {
-            seq = r.value(QStringLiteral("sequence")).toVariant().toLongLong();
-            rows->append(QJsonObject{{QStringLiteral("t_s"), (now - started) / 1000.0},
-                                     {QStringLiteral("value"), r.value(QStringLiteral("value"))},
-                                     {QStringLiteral("unit"), r.value(QStringLiteral("unit"))},
-                                     {QStringLiteral("function"), r.value(QStringLiteral("function"))},
-                                     {QStringLiteral("status"), r.value(QStringLiteral("status"))}});
+        const qint64 seq = r.value(QStringLiteral("sequence")).toVariant().toLongLong();
+        if (seq != log->lastSeq) {
+            log->lastSeq = seq;
+            log->rows.append(QJsonObject{{QStringLiteral("t_s"), log->clock.elapsed() / 1000.0},
+                                         {QStringLiteral("value"), r.value(QStringLiteral("value"))},
+                                         {QStringLiteral("unit"), r.value(QStringLiteral("unit"))},
+                                         {QStringLiteral("function"), r.value(QStringLiteral("function"))},
+                                         {QStringLiteral("status"), r.value(QStringLiteral("status"))}});
         }
-        if (samples <= 1) {
+        // Reads on a fixed grid from the start, so round trips do not stretch the log.
+        const qint64 next = (log->clock.elapsed() / log->intervalMs + 1) * log->intervalMs;
+        if (next > log->durationMs) {
             finish(QString());
             return;
         }
-        QTimer::singleShot(intervalMs, this, [this, samples, intervalMs, seq, rows, started, result] {
-            dmmLog(samples - 1, intervalMs, seq, rows, started, result);
-        });
+        QTimer::singleShot(int(qMax<qint64>(0, next - log->clock.elapsed())), this,
+                           [this, log, result] { dmmLog(log, result); });
     });
 }
 
 void McpServer::scpi(const QString &cmd, bool wantsReply, bool raw, bool quiet, int timeoutMs,
-                     const Reply &reply)
+                     const Reply &reply, const Reply &errReply)
 {
     ScpiClient *client = m_client;
     if (!client) {
-        m_errCookie = 0;
-        onLinkDown();
-        reply(false, QStringLiteral("The app's link is gone."), QByteArray());
+        if (reply)
+            reply(false, QStringLiteral("The app's link is gone."), QByteArray());
+        if (errReply)
+            errReply(false, QStringLiteral("The app's link is gone."), QByteArray());
         return;
     }
     // Bits 8-15 = 0xEE: no FramePump step, and its gen bits never match: the pump ignores it.
-    const qint64 cookie = (qint64(2) << 40) | (qint64(++m_next & 0xffffff) << 16) | (0xEE << 8);
+    const auto cookieOf = [this] { return (qint64(2) << 40) | (qint64(++m_next & 0xffffff) << 16) | (0xEE << 8); };
+    const qint64 cookie = cookieOf();
+    const qint64 errCookie = errReply ? cookieOf() : 0;
+    const QString key = QStringLiteral("mcp%1").arg(cookie);
     if (wantsReply)
-        track(cookie, cmd, timeoutMs, reply);
+        track(cookie, cmd, timeoutMs, key, errCookie, reply);
+    if (errReply)
+        track(errCookie, QStringLiteral("SYST:ERR?"), timeoutMs + 5000, key, 0, errReply);
     // The UI lane (ahead): before the frame pump's traffic, in order with the window's own commands.
-    // A set carries its SYST:ERR? along, so nothing else runs between them.
-    const qint64 errCookie = m_errCookie;
-    m_errCookie = 0;
-    QMetaObject::invokeMethod(client, [client, cmd, cookie, wantsReply, raw, quiet, errCookie] {
-        client->submit(cmd, cookie, wantsReply, raw, quiet, QString(), true);
+    // A SYST:ERR? goes in the same call, right behind its command.
+    QMetaObject::invokeMethod(client, [client, cmd, cookie, wantsReply, raw, quiet, errCookie, key] {
+        client->submit(cmd, cookie, wantsReply, raw, quiet, key, true);
         if (errCookie)
-            client->submit(QStringLiteral("SYST:ERR?"), errCookie, true, false, true, QString(), true);
+            client->submit(QStringLiteral("SYST:ERR?"), errCookie, true, false, true, key, true);
     }, Qt::QueuedConnection);
-    if (quiet && cmd != QLatin1String("SYST:DMM:RES?") && cmd != QLatin1String("SYST:ERR?"))
-        emit log(QStringLiteral("-> %1  (MCP)").arg(cmd)); // not the polls: dmm_log reads twice a second
-    if (!wantsReply)
+    if (quiet && cmd != QLatin1String("SYST:DMM:RES?"))
+        emit log(QStringLiteral("-> %1  (MCP)").arg(cmd)); // not the poll: dmm_log reads twice a second
+    if (!wantsReply && reply)
         reply(true, QString(), QByteArray()); // queued: what follows goes after it
 }
 
-void McpServer::track(qint64 cookie, const QString &cmd, int timeoutMs, const Reply &reply)
+void McpServer::track(qint64 cookie, const QString &cmd, int timeoutMs, const QString &key, qint64 partner,
+                      const Reply &reply)
 {
     Pending p;
     p.reply = reply;
+    p.partner = partner;
     p.timer = new QTimer(this);
     p.timer->setSingleShot(true);
-    connect(p.timer, &QTimer::timeout, this, [this, cookie, cmd] {
-        const auto it = m_pending.find(cookie);
-        if (it == m_pending.end())
-            return;
-        const Reply r = it->reply;
-        it->timer->deleteLater();
-        m_pending.erase(it);
-        r(false, QStringLiteral("No reply to %1.").arg(cmd), QByteArray());
+    connect(p.timer, &QTimer::timeout, this, [this, cookie, cmd, key] {
+        // Still queued: dropped. Already written: the meter may yet act on it.
+        if (ScpiClient *client = m_client)
+            QMetaObject::invokeMethod(client, [client, key] { client->dropQueued(key); }, Qt::QueuedConnection);
+        const QString why = QStringLiteral("No reply to %1 (if it had already been sent, it may still take effect).").arg(cmd);
+        const qint64 partner = m_pending.value(cookie).partner;
+        fail(cookie, why);
+        fail(partner, why);
     });
     p.timer->start(timeoutMs);
     m_pending.insert(cookie, p);
 }
 
+void McpServer::fail(qint64 cookie, const QString &why)
+{
+    const auto it = m_pending.find(cookie);
+    if (it == m_pending.end())
+        return;
+    const Reply r = it->reply;
+    it->timer->deleteLater();
+    m_pending.erase(it);
+    r(false, why, QByteArray());
+}
+
 void McpServer::scpiSet(const QString &cmd, const Reply &reply)
 {
-    // Register the SYST:ERR? first; scpi() then sends it right behind the set.
-    const qint64 cookie = (qint64(2) << 40) | (qint64(++m_next & 0xffffff) << 16) | (0xEE << 8);
-    track(cookie, QStringLiteral("SYST:ERR?"), 5000, [this, reply](bool ok, const QString &text, const QByteArray &raw) {
+    scpi(cmd, false, false, true, 5000, Reply(), [this, reply](bool ok, const QString &text, const QByteArray &raw) {
         if (ok && !text.trimmed().startsWith(QLatin1Char('0')))
             emit log(QStringLiteral("! MCP: %1").arg(text.trimmed()));
         reply(ok, text.trimmed(), raw);
     });
-    m_errCookie = cookie;
-    scpi(cmd, false, false, true, 0, [](bool, const QString &, const QByteArray &) {});
 }
 
 void McpServer::onResponse(qint64 cookie, const QString &cmd, const QString &answer)
@@ -923,16 +1009,19 @@ void McpServer::onRawResponse(qint64 cookie, const QString &cmd, const QByteArra
     const Reply r = it->reply;
     it->timer->deleteLater();
     m_pending.erase(it);
-    emit log(QStringLiteral("<- %1 bytes  (MCP)").arg(data.size()));
     r(true, QString(), data);
 }
 
 void McpServer::onLinkDown()
 {
-    const auto pending = m_pending;
-    m_pending.clear();
-    for (const Pending &p : pending) {
-        p.timer->deleteLater();
-        p.reply(false, QStringLiteral("The USB link to the meter closed."), QByteArray());
-    }
+    // Commands first, then their SYST:ERR? (a query's result is read in the latter).
+    QList<qint64> order;
+    for (auto it = m_pending.cbegin(); it != m_pending.cend(); ++it)
+        if (it->partner)
+            order.append(it.key());
+    for (auto it = m_pending.cbegin(); it != m_pending.cend(); ++it)
+        if (!it->partner)
+            order.append(it.key());
+    for (const qint64 c : order)
+        fail(c, QStringLiteral("The USB link to the meter closed."));
 }
