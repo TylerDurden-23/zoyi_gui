@@ -141,7 +141,8 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, QWidget *parent)
         m_parAct->setChecked(false);
         m_parAct->setToolTip(tr("SYST:PAR ON (OpenOSC 0.22.10 or later): Scope, DMM and Generator share one "
                                 "session, so a mode change keeps the USB link. Parallel mode belongs to the meter: "
-                                "Disconnect turns it off, but a lost link or a busy meter can leave it on. "
+                                "Disconnect and quit turn off one this app turned on (never one found on), but a "
+                                "dropped link or a busy meter can leave it on. "
                                 "Takes effect on the next connect."));
         m_more->setMenu(menu);
     }
@@ -364,6 +365,7 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, QWidget *parent)
 
     connect(this, &MainWindow::wantOpen, m_client, &ScpiClient::openPort);
     connect(this, &MainWindow::wantClose, m_client, &ScpiClient::closePort);
+    connect(this, &MainWindow::wantLeave, m_client, &ScpiClient::leaveThenClose);
     connect(this, &MainWindow::wantModeSwitch, m_client, &ScpiClient::commandThenClose);
     connect(this, &MainWindow::wantCommand, m_client, &ScpiClient::command);
     connect(this, &MainWindow::wantQuery, m_client, &ScpiClient::query);
@@ -441,7 +443,8 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, QWidget *parent)
         if (!m_online)
             return;
         emit wantLatestRequest(5, QStringLiteral("SYST:MODE?"), false, QStringLiteral("mode"));
-        if (!m_parKnown && m_parAsks < 5) { // a reply lost in the connect burst
+        const bool recheck = m_parallel && ++m_parTick % 5 == 0; // turned off by another client
+        if ((!m_parKnown && m_parAsks < 5) || recheck) { // or a reply lost in the connect burst
             ++m_parAsks;
             emit wantLatestRequest(6, QStringLiteral("SYST:PAR?"), false, QStringLiteral("par"));
         }
@@ -559,7 +562,13 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, QWidget *parent)
 
 void MainWindow::closeEvent(QCloseEvent *event)
 {
-    leaveParallel(); // before the worker thread goes
+    if (!m_quitting && leaveParallel()) { // before the worker thread goes; onClosed closes again
+        m_quitting = m_userClose = true;
+        m_reTimer->stop();
+        QTimer::singleShot(4000, this, &QWidget::close);
+        event->ignore();
+        return;
+    }
     QSettings s;
     s.setValue(QStringLiteral("window/geometry"), saveGeometry());
     // Do not persist docks hidden by Clean view or DMM/GEN pages.
@@ -577,15 +586,18 @@ void MainWindow::closeEvent(QCloseEvent *event)
     QMainWindow::closeEvent(event);
 }
 
-void MainWindow::leaveParallel()
+bool MainWindow::leaveParallel()
 {
     // Only a parallel mode this app turned on (or may have: an unanswered ON); one found on
     // is another client's (a USBTMC script) and stays. OFF is always accepted when it is off.
     if (!m_online || !(m_parOurs || (m_parTried && !m_parKnown)))
-        return;
-    QMetaObject::invokeMethod(m_client, "writeNow", Qt::BlockingQueuedConnection,
-                              Q_ARG(QString, QStringLiteral("SYST:PAR OFF")));
+        return false;
+    emit wantPumpStop();
+    emit wantLeave(QStringLiteral("SYST:PAR OFF")); // closes the port
     m_parallel = m_parTried = m_parOurs = false;
+    m_connect->setEnabled(false);
+    m_connect->setText(tr("Disconnecting"));
+    return true;
 }
 
 void MainWindow::updateModeTip()
@@ -625,8 +637,8 @@ void MainWindow::toggleConnect()
     if (m_online) {
         m_userClose = true;
         m_reTimer->stop();
-        leaveParallel();
-        emit wantClose();
+        if (!leaveParallel())
+            emit wantClose();
         return;
     }
     const QString port = m_ports->currentData().toString();
@@ -662,8 +674,9 @@ void MainWindow::onOpened(const QString &port)
     // with no SYST:MODE? (or a lost reply): scope after 2.5 s.
     m_meterMode.clear();
     emit wantRequest(3, QStringLiteral("SYST:MODE?"), false);
-    m_parallel = m_parTried = m_parKnown = m_parOurs = false;
+    m_parallel = m_parTried = m_parKnown = false; // m_parOurs survives a lost link
     m_parAsks = 1;
+    m_parZeros = m_parTick = 0;
     m_dmm->setPrefixed(false);
     updateModeTip();
     emit wantRequest(6, QStringLiteral("SYST:PAR?"), false); // even with the option off: it may be on
@@ -682,6 +695,7 @@ void MainWindow::onClosed()
     m_port.clear();
     m_modeTimer->stop();
     m_connect->setText(tr("Connect"));
+    m_connect->setEnabled(true);
     m_connect->setProperty("cls", QStringLiteral("primary"));
     repolish(m_connect);
     m_ports->setEnabled(true);
@@ -705,7 +719,7 @@ void MainWindow::onClosed()
     m_capTimer->stop();
     m_modePoll->stop();
     m_modeSwitching = false;
-    m_parallel = m_parTried = m_parKnown = m_parOurs = false;
+    m_parallel = m_parTried = m_parKnown = false;
     m_modeWant.clear();
     m_dmm->setPrefixed(false);
     updateModeTip();
@@ -714,6 +728,8 @@ void MainWindow::onClosed()
     m_capsShown.clear();
     if (!m_userClose && m_autoReAct->isChecked() && !m_lastPort.isEmpty())
         m_reTimer->start();
+    if (m_quitting)
+        QTimer::singleShot(0, this, &QWidget::close);
     m_controls->setOnline(false);
     m_horiz->setOnline(false);
     m_meas->setOnline(false);
@@ -833,12 +849,23 @@ void MainWindow::onPumpReply(int tag, const QString &text, const QByteArray &raw
             if (!m_parallel)
                 onTraffic(QStringLiteral(". parallel mode: mode changes keep the link"));
             m_parallel = true;
-            m_parOurs = m_parTried; // turned on by our SYST:PAR ON (else found on)
+            m_parOurs = m_parOurs || m_parTried; // ours, on this link or a lost one (else found on)
             m_dmm->setPrefixed(true); // unprefixed DMM commands follow the session's profile only
             updateModeTip();
         } else if (t == QLatin1String("0")) {
+            if (m_parallel) { // turned off elsewhere: a later ON is not ours
+                m_parallel = m_parOurs = false;
+                m_parKnown = true;
+                m_dmm->setPrefixed(false);
+                updateModeTip();
+                onTraffic(QStringLiteral(". parallel mode off"));
+                return;
+            }
+            if (m_parTried && ++m_parZeros < 3)
+                return; // a reply to an ask sent before our ON; the poll asks again
             if (m_parTried || !m_parAct->isChecked()) {
                 m_parKnown = true; // off, or our ON was refused
+                m_parOurs = false;
                 return;
             }
             // From the DMM profile the meter may re-enumerate: only with auto-reconnect to follow.
@@ -851,6 +878,7 @@ void MainWindow::onPumpReply(int tag, const QString &text, const QByteArray &raw
             }
             m_parTried = true;
             m_parAsks = 1; // the poll retries the re-ask too
+            m_parZeros = 0;
             emit wantSet(QStringLiteral("SYST:PAR ON"));
             emit wantRequest(6, QStringLiteral("SYST:PAR?"), false);
         } else if (!m_parKnown) {

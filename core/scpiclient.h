@@ -57,9 +57,9 @@ signals:
 public slots:
     void openPort(const QString &name);
     void closePort();
-    // Written at once, past both queues (SYST:PAR OFF on Disconnect or quit), then 400 ms for
-    // the meter to parse it: closing first resets its session. Behind a held FRAM? it is lost.
-    void writeNow(const QString &cmd);
+    // SYST:PAR OFF on Disconnect or quit: queues dropped, sent after the in-flight replies,
+    // then closed (at most 3 s: a held FRAM? can lose it).
+    void leaveThenClose(const QString &cmd);
     void command(const QString &cmd, qint64 cookie = 0); // set-style, no reply
     // A set after which the meter restarts its USB link (SYST:MODE): close once written.
     void commandThenClose(const QString &cmd);
@@ -144,7 +144,6 @@ private:
     int m_writeFails = 0;           // write failures since bytes last moved
     static constexpr int kSilentMs = 210000; // past FRAM?/ENV?'s longest wait (1 s + 201 s record)
     bool m_losing = false; // linkLost running (close can raise errors)
-    bool m_direct = false; // writeNow waiting for its bytes
     std::deque<Task> m_queue;    // UI lane: user commands, error checks
     std::deque<Task> m_pumpQ;    // pump lane: acquisition traffic
     QByteArray m_rx;

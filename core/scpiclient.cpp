@@ -1,7 +1,6 @@
 #include "scpiclient.h"
 
 #include <QSerialPortInfo>
-#include <QThread>
 
 ScpiClient::ScpiClient(QObject *parent)
     : QObject(parent)
@@ -210,19 +209,22 @@ void ScpiClient::checkAlive()
         linkLost(tr("no answer from the meter"));
 }
 
-void ScpiClient::writeNow(const QString &cmd)
+void ScpiClient::leaveThenClose(const QString &cmd)
 {
-    if (!m_port.isOpen() || m_losing)
+    if (!m_port.isOpen())
         return;
-    emit traffic(QStringLiteral("-> ") + cmd);
-    const QByteArray bytes = (cmd + QLatin1Char('\n')).toUtf8();
-    if (m_port.write(bytes) < 0)
-        return;
-    m_wireQueued += bytes.size();
-    m_direct = true; // the nested wait delivers readyRead: pump() must not write behind it
-    m_port.waitForBytesWritten(500);
-    m_direct = false;
-    QThread::msleep(400);
+    m_queue.clear(); // nothing queued (a SYST:PAR ON, pump work) goes out after it
+    m_pumpQ.clear();
+    Task t;
+    t.cmd = cmd;
+    t.closeAfter = true; // written once the in-flight replies are in, so the meter parses it
+    m_queue.push_back(std::move(t));
+    const unsigned gen = m_openGen;
+    QTimer::singleShot(3000, this, [this, gen] { // a held FRAM?: close anyway
+        if (gen == m_openGen && m_port.isOpen())
+            closePort();
+    });
+    pump();
 }
 
 void ScpiClient::commandThenClose(const QString &cmd)
@@ -327,8 +329,8 @@ bool ScpiClient::writeTask(Task &t)
 
 void ScpiClient::pump()
 {
-    if (!m_port.isOpen() || m_dtrTimer.isActive() || m_resync || m_direct)
-        return; // closed, still settling after open, resyncing, or inside writeNow
+    if (!m_port.isOpen() || m_dtrTimer.isActive() || m_resync)
+        return; // closed, still settling after open, or resyncing
 
     // UI lane first (user commands never wait behind frame traffic): one
     // task, alone on the wire, once the in-flight pump replies are in.
