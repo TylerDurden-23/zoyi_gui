@@ -440,7 +440,7 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, QWidget *parent)
     m_modePoll = new QTimer(this);
     m_modePoll->setInterval(2000);
     connect(m_modePoll, &QTimer::timeout, this, [this] {
-        if (!m_online)
+        if (!m_online || m_leaving)
             return;
         emit wantLatestRequest(5, QStringLiteral("SYST:MODE?"), false, QStringLiteral("mode"));
         const bool recheck = m_parallel && ++m_parTick % 5 == 0; // turned off by another client
@@ -562,10 +562,12 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, QWidget *parent)
 
 void MainWindow::closeEvent(QCloseEvent *event)
 {
-    if (!m_quitting && leaveParallel()) { // before the worker thread goes; onClosed closes again
+    // SYST:PAR OFF must reach the meter before the worker goes: onClosed (or 4 s) closes again.
+    if (!m_forceQuit && (m_leaving || leaveParallel())) {
+        if (!m_quitting)
+            QTimer::singleShot(4000, this, [this] { m_forceQuit = true; close(); });
         m_quitting = m_userClose = true;
         m_reTimer->stop();
-        QTimer::singleShot(4000, this, &QWidget::close);
         event->ignore();
         return;
     }
@@ -594,7 +596,10 @@ bool MainWindow::leaveParallel()
         return false;
     emit wantPumpStop();
     emit wantLeave(QStringLiteral("SYST:PAR OFF")); // closes the port
-    m_parallel = m_parTried = m_parOurs = false;
+    m_leaving = true;
+    m_parallel = m_parTried = false; // m_parOurs stays until a link reads 0: the OFF can be lost
+    m_dmm->setPrefixed(false);
+    m_mode->setEnabled(false);
     m_connect->setEnabled(false);
     m_connect->setText(tr("Disconnecting"));
     return true;
@@ -652,6 +657,8 @@ void MainWindow::toggleConnect()
 void MainWindow::onOpened(const QString &port)
 {
     m_online = true;
+    if (port != m_lastPort)
+        m_parOurs = false; // another meter: a parallel mode found there is not ours
     m_port = port;
     m_connect->setText(tr("Disconnect"));
     m_connect->setProperty("cls", QStringLiteral("stop"));
@@ -719,7 +726,7 @@ void MainWindow::onClosed()
     m_capTimer->stop();
     m_modePoll->stop();
     m_modeSwitching = false;
-    m_parallel = m_parTried = m_parKnown = false;
+    m_parallel = m_parTried = m_parKnown = m_leaving = false;
     m_modeWant.clear();
     m_dmm->setPrefixed(false);
     updateModeTip();
@@ -843,6 +850,8 @@ void MainWindow::onPumpReply(int tag, const QString &text, const QByteArray &raw
             }
         }
     } else if (tag == 6) {
+        if (m_leaving)
+            return; // a late reply must not send SYST:PAR ON again
         const QString t = text.trimmed();
         if (t == QLatin1String("1")) { // on (by us, or left on): follow it whatever the option says
             m_parKnown = true;
@@ -874,6 +883,7 @@ void MainWindow::onPumpReply(int tag, const QString &text, const QByteArray &raw
                 return;
             if (m_meterMode != QLatin1String("SCOP") && !m_autoReAct->isChecked()) {
                 m_parKnown = true;
+                m_parOurs = false;
                 return;
             }
             m_parTried = true;

@@ -90,6 +90,8 @@ private:
     int m_parAsks = 0;        // SYST:PAR? sent on this link (retried by the 2 s poll)
     bool leaveParallel();     // SYST:PAR OFF then close, if this app may have turned it on
     bool m_quitting = false;  // window close waits for leaveParallel's close
+    bool m_leaving = false;   // SYST:PAR OFF queued, port not closed yet
+    bool m_forceQuit = false; // quit's 4 s fallback ran out
     void updateModeTip();
     QString m_modeWant;       // a parallel-mode switch on its way: the poll leaves the box alone
     QElapsedTimer m_modeWantClock;
