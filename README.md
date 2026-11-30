@@ -88,6 +88,21 @@ You can also pass the port on the command line to connect straight away:
     zoyi_gui COM5
     zoyi_gui -v /dev/ttyACM0      (-v also prints the SCPI traffic)
 
+## Other apps worth a look
+
+zoyi_gui talks to a live meter. Nikonist has written two apps that work with
+OpenOSC files instead, without the meter attached:
+
+- [OpenOSC RAW Viewer](https://github.com/Nikonist/OpenOSC_RAW_Viewer): opens
+  the `.RAW` captures the meter saves, with zoom, cursors, measurements and CSV
+  or PNG export. Handy for going through captures on the PC later.
+- [OpenOSC Wave Sketch](https://github.com/Nikonist/OpenOSC_Wave_Sketch): draw
+  a waveform with the mouse or type a formula, and save it as a CSV for the
+  generator's arbitrary waveform (AWG) mode. It also works out which sample rate
+  to set for the frequency you want.
+
+Both are free and run on Windows.
+
 ## Building
 
 The app is plain C++17 and Qt 6 (Widgets and SerialPort), built with make.
