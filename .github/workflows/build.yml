@@ -110,10 +110,14 @@ jobs:
           modules: qtserialport
           cache: true
       - name: Build
-        run: make -j4 -f Makefile.mac zip BUILD="$PWD/build/mac" QT_DIR="$QT_ROOT_DIR"
+        run: make -j4 -f Makefile.mac zip BUILD="$PWD/build/mac" QT_DIR="$QT_ROOT_DIR" ARCHS="arm64 x86_64"
       - name: Check the minimum macOS
         run: |
           plutil -extract LSMinimumSystemVersion raw build/mac/ZoyiGUI.app/Contents/Info.plist
+          for f in build/mac/ZoyiGUI.app/Contents/MacOS/zoyi_gui build/mac/ZoyiGUI.app/Contents/Frameworks/*.framework/Versions/A/Qt*; do
+            lipo -info "$f"
+            lipo "$f" -verify_arch arm64 x86_64
+          done
           for f in build/mac/ZoyiGUI.app/Contents/MacOS/zoyi_gui build/mac/ZoyiGUI.app/Contents/Frameworks/*.framework/Versions/A/Qt*; do
             echo "$f: $(otool -l "$f" | awk '/minos/ {print $2; exit}')"
           done
