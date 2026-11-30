@@ -61,10 +61,10 @@ Ready-made builds for Windows, macOS and Linux are on the
 - **Windows 7 and 8.1:** `zoyi_gui-windows7.zip`, a build against Qt 5.15.
   Unzip it and run `zoyi_gui-win7.exe` from the unzipped folder: the DLLs next
   to it are part of the app.
-- **macOS:** for Apple Silicon Macs (M1 and later) on a recent macOS. Unzip and
-  move `ZoyiGUI.app` to Applications. The app is not signed with a paid Apple
-  developer ID, so the first time you have to right-click it, choose Open, and
-  confirm. On an Intel Mac, build it from source (see below).
+- **macOS:** one download for Apple Silicon and Intel Macs, macOS 12 or later.
+  Unzip and move `ZoyiGUI.app` to Applications. The app is not signed with a
+  paid Apple developer ID, so the first time you have to right-click it, choose
+  Open, and confirm.
 - **Linux:** an AppImage for x86-64 distributions from about 2022 on (Ubuntu
   22.04, Debian 12, Fedora 36 or newer). Make it executable
   (`chmod +x zoyi_gui-linux-x86_64.AppImage`) and run it. To open the meter's
