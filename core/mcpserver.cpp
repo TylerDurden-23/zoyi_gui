@@ -492,7 +492,8 @@ void McpServer::handleMessage(const QJsonObject &message, const Done &done)
             done(rpcError(id, -32602, QStringLiteral("Unknown tool: %1").arg(name)));
             return;
         }
-        emit log(QStringLiteral(". MCP: %1").arg(name));
+        if (!name.startsWith(QLatin1String("scpi_"))) // those log their command
+            emit log(QStringLiteral(". MCP: %1").arg(name));
         callTool(name, params.value(QStringLiteral("arguments")).toObject(),
                  [done, id](const QJsonObject &result) { done(rpcResult(id, result)); });
     } else {
