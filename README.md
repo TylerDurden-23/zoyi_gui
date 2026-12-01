@@ -79,6 +79,11 @@ Ready-made builds for Windows, macOS and Linux are on the
   `sudo usermod -aG dialout $USER`, then log in again. If it says FUSE is
   missing, install `libfuse2` (`libfuse2t64` on Ubuntu 24.04), or run it with
   `--appimage-extract-and-run`.
+- **Linux ARM64:** `zoyi_gui-linux-aarch64.AppImage` for 64-bit ARM systems,
+  including Raspberry Pi 4 and 5 with a 64-bit desktop OS. This build uses
+  Ubuntu 24.04's Qt and needs glibc 2.39 or later (Ubuntu 24.04, Debian 13 /
+  Raspberry Pi OS Trixie, or newer). It does not run on 32-bit Raspberry Pi OS
+  or Debian 12 / Bookworm. The permissions and FUSE instructions above also apply.
 
 ## Using it
 
@@ -170,6 +175,20 @@ The result is the folder `build/win7/zoyi_gui-win7/`.
 
     sudo apt install qt6-base-dev libqt6serialport6-dev
     make -f Makefile.linux
+
+The same command builds natively on x86-64 and ARM64, including 64-bit
+Raspberry Pi OS. It uses the installed distribution's Qt and does not have
+the prebuilt ARM64 AppImage's glibc requirement.
+
+To package a native build, put `linuxdeploy-<arch>.AppImage` and
+`linuxdeploy-plugin-qt-<arch>.AppImage` on PATH, then run:
+
+    make -f Makefile.linux appimage
+
+`<arch>` is `x86_64` or `aarch64` (`uname -m`). The result is
+`build/linux/zoyi_gui-<arch>.AppImage`. `LINUXDEPLOY` can name an absolute
+path instead. `ARCH` overrides packaging names and tool selection; it does
+not turn the native build into a cross-compiler.
 
 ## Credits
 
