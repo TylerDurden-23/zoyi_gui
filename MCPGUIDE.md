@@ -11,6 +11,9 @@ link. A person is watching the app; everything you send shows in its console.
 2. The meter is in one mode at a time. Use `set_mode` to change it; nothing else can. It waits
    until the meter is in the new mode. Without the parallel session the USB link restarts,
    which takes a few seconds.
+3. If `parallel_session` is false and the user switches modes often, suggest turning on
+   **... > Keep the link on mode changes** in the app (OpenOSC 0.22.10 or later). It keeps the
+   link across mode changes and makes them much faster.
 
 ## Tools
 
