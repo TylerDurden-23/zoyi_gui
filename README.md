@@ -135,7 +135,7 @@ needs Auto-reconnect on.
 
 ## Other apps worth a look
 
-zoyi_gui talks to a live meter. Nikonist has written two apps that work with
+zoyi_gui talks to a live meter. Nikonist has written three apps that work with
 OpenOSC files instead, without the meter attached:
 
 - [OpenOSC RAW Viewer](https://github.com/Nikonist/OpenOSC_RAW_Viewer): opens
@@ -145,8 +145,12 @@ OpenOSC files instead, without the meter attached:
   a waveform with the mouse or type a formula, and save it as a CSV for the
   generator's arbitrary waveform (AWG) mode. It also works out which sample rate
   to set for the frequency you want.
+- [OpenOSC Theme Maker](https://github.com/Nikonist/OpenOSC-Theme-Maker):
+  design your own colours and layout for the meter's screens, with a live
+  preview of the scope, DMM and generator, and save them as the `theme.json`
+  the firmware reads.
 
-Both are free and run on Windows.
+All three are free and run on Windows.
 
 ## Building
 
