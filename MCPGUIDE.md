@@ -66,7 +66,8 @@ DMM (`DMM:` prefix needed when `parallel_session` is true):
 Generator:
 
 - `SOUR:FUNC SIN|SQU|TRI|HALF|POS|RAMP|ARB`, `SOUR:FREQ <Hz>`, `SOUR:PULS:DCYC <%>`
-- `SOUR:LEV:PROF DED|LOW|HIGH|CUST`, `SOUR:LEV:LOW <V>`, `SOUR:LEV:HIGH <V>`
+- ZT703S: `SOUR:LEV:PROF DED|LOW|HIGH|CUST`, `SOUR:LEV:LOW <code>`, `SOUR:LEV:HIGH <code>` (DAC codes
+  0-4095, not volts; read the result on the scope). ZT706S: `SOUR:VOLT <V>` (amplitude)
 - `OUTP ON|OFF`, `OUTP?`
 
 Other:
