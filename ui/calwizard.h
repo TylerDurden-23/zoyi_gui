@@ -143,9 +143,16 @@ private:
     void calStatus(const QString &answer);   // SYST:CAL:STAT?
     void calButton(const QString &text, const QString &cmd); // the step's action: a SYST:CAL command
     QStringList m_calCaps;
-    bool m_calRunning = false, m_calSeen = false; // started from the app; STAT? showed it running
-    QElapsedTimer m_calAsked, m_calStart;
-    QString m_calKind;                       // STAT?'s kind for it (HZERO, SZERO, GAIN, INT)
+    void calEnd(const QString &statusHtml);  // the run is over: buttons back, fetching on
+    // A run started from the app: Base (STAT? before the start), Sent (followed), Abort (ABOR sent: the
+    // restore waits for IDLE). The fetching stays paused throughout: a leased record blocks the meter.
+    enum class Cal { None, Base, Sent, Abort };
+    Cal m_cal = Cal::None;
+    bool m_abortPending = false;             // ABOR owed once the link is back
+    int m_calGen = 0;                        // a start's delayed send checks it is still that run
+    QElapsedTimer m_calAsked, m_calStart, m_calStateAt;
+    QString m_calKind, m_calBase, m_calState; // STAT? kind (HZERO, SZERO, GAIN, INT), its reply before, the last state
+    bool calBusy() const { return m_cal != Cal::None; }
     void setInterleave(const QString &value); // ON/OFF/AUTO with the fetching paused
 
     QVector<Step> m_steps;

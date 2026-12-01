@@ -113,9 +113,17 @@ CalWizard::CalWizard(QWidget *parent)
         "QCheckBox::indicator:checked, QRadioButton::indicator:checked { background: #38bdf8; border-color: #38bdf8; }"
         "QCheckBox::indicator:disabled, QRadioButton::indicator:disabled { border-color: #334155; }"));
 
-    connect(m_back, &QPushButton::clicked, this, [this] { if (!m_busy && !m_calRunning && m_cur > 0) showStep(m_cur - 1); });
+    connect(m_back, &QPushButton::clicked, this, [this] {
+        if (m_cal == Cal::Sent || m_cal == Cal::Base) { // "Cancel run"
+            if (m_scope)
+                emit wantSet(QStringLiteral("SYST:CAL:ABOR"));
+            return;
+        }
+        if (!m_busy && !calBusy() && m_cur > 0)
+            showStep(m_cur - 1);
+    });
     connect(m_next, &QPushButton::clicked, this, [this] {
-        if (m_busy || m_calRunning) // the meter's run: wait for it, or cancel it there
+        if (m_busy || calBusy()) // the meter's run: wait for it, or Cancel run
             return;
         if (m_cur + 1 < m_steps.size())
             showStep(m_cur + 1);
@@ -264,9 +272,11 @@ void CalWizard::setLink(bool scope, const QString &model)
     updateSpan();
     if (!scope && m_busy)
         fail(tr("The link to the scope was lost."));
-    if (!scope && m_calRunning) {
-        m_calRunning = false;
-        m_status->setText(tr("<b>The link was lost: check the meter's screen for the result.</b>"));
+    if (!scope && m_cal == Cal::Sent) // still followed once the link is back
+        m_status->setText(tr("<b>The link was lost: waiting for it to follow the meter's run.</b>"));
+    if (scope && m_abortPending) {
+        m_abortPending = false;
+        emit wantSet(QStringLiteral("SYST:CAL:ABOR"));
     }
 }
 
@@ -433,7 +443,8 @@ void CalWizard::showStep(int i)
     const bool onMeter = s.action == Action::Meter && m_calCaps.contains(s.cal);
     m_act->setVisible(s.action == Action::Measure || summary || onMeter);
     m_act->setText(summary ? tr("Save report...") : onMeter ? tr("Start on the meter") : tr("Measure"));
-    if (onMeter && !m_calRunning)
+    m_act->setEnabled(true);
+    if (onMeter && !calBusy())
         m_steps[i].run = [this] { startOnMeter(); };
     if (summary) {
         m_steps[i].run = [this] { saveReport(); };
@@ -569,7 +580,7 @@ bool CalWizard::restoreStep()
 
 bool CalWizard::restoring() const
 {
-    return m_restoreDeferred || (m_restoring.isValid() && m_restoring.elapsed() < 20000); // past a cancelled run's own restore
+    return m_cal == Cal::Abort || m_restoreDeferred || (m_restoring.isValid() && m_restoring.elapsed() < 10000);
 }
 
 void CalWizard::onFrame(const WaveFrame &f)
@@ -848,9 +859,23 @@ void CalWizard::onReply(int tag, const QString &text, const QByteArray &raw)
 
 void CalWizard::tick()
 {
-    if (m_calRunning && m_scope && (!m_calAsked.isValid() || m_calAsked.elapsed() > 700)) {
+    if ((m_cal == Cal::Sent || m_cal == Cal::Abort) && m_scope && (!m_calAsked.isValid() || m_calAsked.elapsed() > 700)) {
         m_calAsked.restart();
         emit wantRequest(kTagCal, QStringLiteral("SYST:CAL:STAT?"), false);
+    }
+    // No answer, or a step that never ends: past the meter's own limits (a gain waits up to 300 s).
+    const bool user = m_calState == QLatin1String("WAIT") || m_calState == QLatin1String("REVIEW") ||
+                      m_calState == QLatin1String("RETRY");
+    if (m_cal == Cal::Sent && m_calStateAt.isValid() && m_calStateAt.elapsed() > (user ? 330000 : 120000)) {
+        if (m_scope)
+            emit wantSet(QStringLiteral("SYST:CAL:ABOR"));
+        calEnd(tr("<b>No end from the meter: the app cancelled it. Check the meter's screen.</b>"));
+    } else if (m_cal == Cal::Base && m_calStart.elapsed() > 10000) {
+        calEnd(tr("<b>The meter did not answer SYST:CAL:STAT?.</b>"));
+    } else if (m_cal == Cal::Abort && m_calStart.elapsed() > 30000) {
+        m_cal = Cal::None; // give up waiting: restore anyway
+        emit wantPumpPause(false);
+        restore();
     }
     if (m_busy && m_done) {
         if (m_since.elapsed() > kTimeoutMs) {
@@ -884,9 +909,21 @@ void CalWizard::restore()
     m_busy = false;
     m_done = nullptr;
     m_progress->setVisible(false);
-    if (m_calRunning && m_scope) // closed during the meter's run
-        emit wantSet(QStringLiteral("SYST:CAL:ABOR"));
-    m_calRunning = false;
+    if (m_cal == Cal::Base) {
+        m_cal = Cal::None; // not sent yet: its delayed send sees that
+        emit wantPumpPause(false);
+    }
+    if (m_cal == Cal::Sent) { // closed during the meter's run: cancel it, restore once it is over
+        m_cal = Cal::Abort;
+        m_calStart.restart();
+        if (m_scope)
+            emit wantSet(QStringLiteral("SYST:CAL:ABOR"));
+        else
+            m_abortPending = true;
+        return;
+    }
+    if (m_cal == Cal::Abort)
+        return;
     if (!m_scope || !m_stateKnown) { // sent once the scope link is back
         m_restoreDeferred = true;
         return;
@@ -919,28 +956,36 @@ void CalWizard::setInterleave(const QString &value)
     QTimer::singleShot(900, this, [this] { emit wantPumpPause(false); });
 }
 
-// The meter refuses a change while this session holds a record: pause the fetching, release it.
 void CalWizard::startOnMeter()
 {
-    if (m_cur < 0 || m_calRunning || !m_scope)
+    if (m_cur < 0 || calBusy() || !m_scope)
         return;
     const Step &st = m_steps[m_cur];
     m_calKind = st.cal == QLatin1String("ZERO") ? (st.calCmd.endsWith(QLatin1String("HARD")) ? QStringLiteral("HZERO")
                                                                                             : QStringLiteral("SZERO"))
                                                  : st.cal;
-    m_calRunning = true;
-    m_calSeen = false;
+    m_cal = Cal::Base;
+    ++m_calGen;
+    m_calBase.clear();
+    m_calState.clear();
     m_calStart.restart();
-    m_calAsked.invalidate();
+    m_calStateAt.invalidate();
     m_act->setEnabled(false);
+    m_back->setText(tr("Cancel run"));
+    m_back->setEnabled(true);
     m_status->setText(tr("Starting on the meter..."));
-    const QString cmd = st.calCmd;
-    emit wantPumpPause(true);
-    QTimer::singleShot(400, this, [this, cmd] {
-        emit wantSet(QStringLiteral("WAV:SNAP"));
-        emit wantSet(cmd);
-    });
-    QTimer::singleShot(900, this, [this] { emit wantPumpPause(false); });
+    emit wantPumpPause(true); // a leased record blocks the meter's changes: paused until the run is over
+    emit wantRequest(kTagCal, QStringLiteral("SYST:CAL:STAT?"), false); // the baseline
+}
+
+void CalWizard::calEnd(const QString &statusHtml)
+{
+    m_cal = Cal::None;
+    m_calState.clear();
+    emit wantPumpPause(false);
+    m_back->setText(tr("Back"));
+    m_back->setEnabled(m_cur > 0);
+    m_status->setText(statusHtml);
 }
 
 void CalWizard::calButton(const QString &text, const QString &cmd)
@@ -949,7 +994,7 @@ void CalWizard::calButton(const QString &text, const QString &cmd)
     m_act->setVisible(true);
     m_act->setEnabled(true);
     m_steps[m_cur].run = [this, cmd] {
-        m_act->setEnabled(false);
+        m_act->setEnabled(false); // until the state changes
         emit wantSet(cmd);
     };
 }
@@ -957,59 +1002,91 @@ void CalWizard::calButton(const QString &text, const QString &cmd)
 // kind,state,result,percent[,a,b,c]
 void CalWizard::calStatus(const QString &answer)
 {
-    if (!m_calRunning || m_cur < 0)
+    const QString t = answer.trimmed();
+    const QStringList f = t.split(QLatin1Char(','));
+    if (m_cal == Cal::Base) {
+        m_calBase = f.size() >= 4 ? t : QString();
+        const int gen = m_calGen;
+        const QString cmd = m_cur >= 0 ? m_steps[m_cur].calCmd : QString();
+        QTimer::singleShot(400, this, [this, gen, cmd] {
+            if (m_cal != Cal::Base || gen != m_calGen || !m_scope || cmd.isEmpty())
+                return; // closed, link lost or another run since
+            emit wantSet(QStringLiteral("WAV:SNAP")); // releases this session's leased record
+            emit wantSet(cmd);
+            m_cal = Cal::Sent;
+            m_calStart.restart();
+            m_calStateAt.restart();
+            m_calAsked.restart(); // the first poll after the start
+        });
         return;
-    const QStringList f = answer.trimmed().split(QLatin1Char(','));
+    }
     if (f.size() < 4)
-        return;
+        return; // tick()'s deadline covers replies that never parse
     const QString &kind = f[0], &state = f[1], &result = f[2];
-    if (kind != m_calKind || (state == QLatin1String("IDLE") && !m_calSeen)) {
-        if (m_calStart.elapsed() > 3000) { // never seen running: refused
-            m_calRunning = false;
-            m_act->setEnabled(true);
-            m_act->setText(tr("Start on the meter"));
-            m_steps[m_cur].run = [this] { startOnMeter(); };
-            m_status->setText(tr("<b>The meter refused it.</b> It must show the scope screen with no menu open; "
-                                 "a gain needs its span in range, the interleave CH1 alone with Interleave on. "
-                                 "The app's console shows the error."));
+    if (m_cal == Cal::Abort) {
+        if (state == QLatin1String("IDLE")) {
+            m_cal = Cal::None;
+            emit wantPumpPause(false);
+            restore();
         }
         return;
     }
-    m_calSeen = true;
-    if (state == QLatin1String("WAIT")) {
-        calButton(tr("Reference applied"), QStringLiteral("SYST:CAL:GAIN:PROC"));
-        m_status->setText(tr("Connect the reference to the tip, then select Reference applied."));
+    if (m_cal != Cal::Sent || m_cur < 0)
+        return;
+    if (t == m_calBase) { // nothing changed since the start
+        if (m_calStart.elapsed() > 3000) {
+            calEnd(tr("<b>The meter refused it.</b> It must show the scope screen with no menu open and USB "
+                      "Remote off; a gain needs its span in range, the interleave CH1 alone with Interleave on. "
+                      "The app's console shows the error."));
+            m_act->setEnabled(true);
+            m_act->setText(tr("Start on the meter"));
+            m_steps[m_cur].run = [this] { startOnMeter(); };
+        }
         return;
     }
-    if (state == QLatin1String("RETRY")) {
-        calButton(tr("Retry ground"), QStringLiteral("SYST:CAL:GAIN:PROC"));
-        m_status->setText(tr("The ground reading was refused: ground the tip and retry."));
+    if (kind != m_calKind)
         return;
-    }
-    if (state == QLatin1String("REVIEW")) {
-        calButton(tr("Save gain"), QStringLiteral("SYST:CAL:GAIN:SAVE"));
-        m_status->setText(f.size() >= 7 ? tr("Proposed gain %1 (in force %2), span %3 codes. Save keeps it; "
-                                             "Back or the meter's Cancel drops it.").arg(f[4], f[5], f[6])
-                                        : tr("Review the gain on the meter."));
-        return;
+    if (state != m_calState) {
+        m_calState = state;
+        m_calStateAt.restart();
+        if (state == QLatin1String("WAIT")) {
+            calButton(tr("Reference applied"), QStringLiteral("SYST:CAL:GAIN:PROC"));
+            m_status->setText(tr("Connect the reference to the tip, then select Reference applied."));
+        } else if (state == QLatin1String("RETRY")) {
+            calButton(tr("Retry ground"), QStringLiteral("SYST:CAL:GAIN:PROC"));
+            m_status->setText(tr("The ground reading was refused: ground the tip and retry."));
+        } else if (state == QLatin1String("REVIEW")) {
+            calButton(tr("Save gain"), QStringLiteral("SYST:CAL:GAIN:SAVE"));
+            m_status->setText(f.size() >= 7 ? tr("Proposed gain %1 (in force %2), span %3 codes. Save keeps it, "
+                                                 "Cancel run drops it.").arg(f[4], f[5], f[6])
+                                            : tr("Review the gain on the meter."));
+        } else if (state == QLatin1String("RUN")) {
+            m_act->setVisible(false);
+        }
     }
     if (state == QLatin1String("RUN")) {
-        m_act->setVisible(false);
-        m_status->setText(tr("Running on the meter: %1 %.").arg(f[3]));
+        m_status->setText(kind == QLatin1String("INT") ? tr("Running on the meter...")
+                                                       : tr("Running on the meter: %1 %.").arg(f[3]));
         return;
     }
-    m_calRunning = false;
-    m_act->setVisible(false);
+    if (state != QLatin1String("IDLE"))
+        return;
     const bool ok = result == QLatin1String("COMPLETE") || result == QLatin1String("MEASURED");
     QString extra;
     if (kind == QLatin1String("INT") && f.size() >= 7)
         extra = tr(" Offset %1 codes at %2 MHz.").arg(f[4], f[6]);
+    else if (result == QLatin1String("SHADOWED"))
+        extra = tr(" Hardware zero is in force: run Use factory zero on the meter first.");
+    else if (result == QLatin1String("INPUT") || result == QLatin1String("NOTQUIET") || result == QLatin1String("CLIPPED"))
+        extra = tr(" Check the inputs are as the step says.");
     const QString text = tr("The meter says %1.%2").arg(result.toLower(), extra);
-    if (ok)
-        return finishStep(text + tr(" Select Next for the check after."));
-    m_status->setText(QStringLiteral("<b>%1</b>").arg(text.toHtmlEscaped()));
-    m_act->setVisible(true); // try again
+    calEnd(ok ? text.toHtmlEscaped() : QStringLiteral("<b>%1</b>").arg(text.toHtmlEscaped()));
     m_act->setEnabled(true);
+    if (ok) {
+        m_act->setVisible(false);
+        return finishStep(text + tr(" Select Next for the check after."));
+    }
+    m_act->setVisible(true); // try again
     m_act->setText(tr("Start on the meter"));
     m_steps[m_cur].run = [this] { startOnMeter(); };
 }
