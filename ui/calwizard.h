@@ -144,6 +144,12 @@ private:
     void calButton(const QString &text, const QString &cmd); // the step's action: a SYST:CAL command
     QStringList m_calCaps;
     void calEnd(const QString &statusHtml);  // the run is over: buttons back, fetching on
+    void calIdle();                          // m_cal None, fetching on, Back is Back
+    void offerStart();                       // the step's action: Start on the meter
+    void stopRun();                          // Base: dropped; Sent: ABOR (now or once the link is back)
+    void sendAbort();
+    bool restoreActive() const;              // the restore's own loop (not the wait for an aborted run)
+    QElapsedTimer m_calPress;                // a gain button pressed: enabled again if nothing changes
     // A run started from the app: Base (STAT? before the start), Sent (followed), Abort (ABOR sent: the
     // restore waits for IDLE). The fetching stays paused throughout: a leased record blocks the meter.
     enum class Cal { None, Base, Sent, Abort };
@@ -152,6 +158,7 @@ private:
     int m_calGen = 0;                        // a start's delayed send checks it is still that run
     QElapsedTimer m_calAsked, m_calStart, m_calStateAt;
     QString m_calKind, m_calBase, m_calState; // STAT? kind (HZERO, SZERO, GAIN, INT), its reply before, the last state
+    bool m_calSeen = false;                  // a reply other than the baseline: this run's
     bool calBusy() const { return m_cal != Cal::None; }
     void setInterleave(const QString &value); // ON/OFF/AUTO with the fetching paused
 

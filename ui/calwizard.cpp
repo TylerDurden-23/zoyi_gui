@@ -115,8 +115,13 @@ CalWizard::CalWizard(QWidget *parent)
 
     connect(m_back, &QPushButton::clicked, this, [this] {
         if (m_cal == Cal::Sent || m_cal == Cal::Base) { // "Cancel run"
-            if (m_scope)
-                emit wantSet(QStringLiteral("SYST:CAL:ABOR"));
+            if (m_cal == Cal::Base) {
+                stopRun();
+                calEnd(tr("Not started."));
+                offerStart();
+            } else {
+                sendAbort();
+            }
             return;
         }
         if (!m_busy && !calBusy() && m_cur > 0)
@@ -257,7 +262,12 @@ void CalWizard::setCalCaps(const QStringList &cal)
 
 void CalWizard::setLink(bool scope, const QString &model)
 {
+    const bool back = scope && !m_scope;
     m_scope = scope;
+    if (back && calBusy()) {
+        emit wantPumpPause(true); // the app restarts its fetching on a new link
+        m_calState.clear();       // the next STAT? redraws the step's text and button
+    }
     m_model = model;
     if (!scope) { // the next link's state may differ
         m_stateKnown = false;
@@ -274,14 +284,16 @@ void CalWizard::setLink(bool scope, const QString &model)
         fail(tr("The link to the scope was lost."));
     if (!scope && m_cal == Cal::Sent) // still followed once the link is back
         m_status->setText(tr("<b>The link was lost: waiting for it to follow the meter's run.</b>"));
-    if (scope && m_abortPending) {
-        m_abortPending = false;
-        emit wantSet(QStringLiteral("SYST:CAL:ABOR"));
-    }
+    if (scope && m_abortPending)
+        sendAbort();
 }
 
 void CalWizard::begin()
 {
+    if (m_cal == Cal::Abort) {
+        m_linkInfo->setText(tr("<b>The meter is still cancelling the last run: wait a moment.</b>"));
+        return;
+    }
     if (!m_scope || !m_stateKnown || m_tscal <= 0) {
         m_linkInfo->setText(tr("<b>Waiting for the first capture from the meter.</b>"));
         return;
@@ -559,7 +571,7 @@ void CalWizard::onState(const DeviceState &s)
         restore();
     if (m_busy && m_done)
         apply(m_want); // the next stage, once the meter took the last one
-    else if (restoring() && restoreStep())
+    else if (restoreActive() && restoreStep())
         m_restoring.invalidate();
 }
 
@@ -578,9 +590,14 @@ bool CalWizard::restoreStep()
     return false;
 }
 
+bool CalWizard::restoreActive() const
+{
+    return m_restoreDeferred || (m_restoring.isValid() && m_restoring.elapsed() < 10000);
+}
+
 bool CalWizard::restoring() const
 {
-    return m_cal == Cal::Abort || m_restoreDeferred || (m_restoring.isValid() && m_restoring.elapsed() < 10000);
+    return m_cal == Cal::Abort || restoreActive();
 }
 
 void CalWizard::onFrame(const WaveFrame &f)
@@ -867,14 +884,15 @@ void CalWizard::tick()
     const bool user = m_calState == QLatin1String("WAIT") || m_calState == QLatin1String("REVIEW") ||
                       m_calState == QLatin1String("RETRY");
     if (m_cal == Cal::Sent && m_calStateAt.isValid() && m_calStateAt.elapsed() > (user ? 330000 : 120000)) {
-        if (m_scope)
-            emit wantSet(QStringLiteral("SYST:CAL:ABOR"));
+        sendAbort();
         calEnd(tr("<b>No end from the meter: the app cancelled it. Check the meter's screen.</b>"));
+        offerStart();
     } else if (m_cal == Cal::Base && m_calStart.elapsed() > 10000) {
+        stopRun();
         calEnd(tr("<b>The meter did not answer SYST:CAL:STAT?.</b>"));
+        offerStart();
     } else if (m_cal == Cal::Abort && m_calStart.elapsed() > 30000) {
-        m_cal = Cal::None; // give up waiting: restore anyway
-        emit wantPumpPause(false);
+        calIdle(); // give up waiting: restore anyway
         restore();
     }
     if (m_busy && m_done) {
@@ -886,7 +904,7 @@ void CalWizard::tick()
         } else if (m_scope && m_stateKnown) {
             apply(m_want); // a set the app dropped (e.g. the timebase while stopped) goes again
         }
-    } else if (restoring() && !m_restoreDeferred && m_scope && m_stateKnown && restoreStep()) {
+    } else if (restoreActive() && !m_restoreDeferred && m_scope && m_stateKnown && restoreStep()) {
         m_restoring.invalidate();
     }
     if (m_busy && m_want.intl && m_scope && (!m_intlAsked.isValid() || m_intlAsked.elapsed() > 700)) {
@@ -903,27 +921,16 @@ void CalWizard::tick()
 
 void CalWizard::restore()
 {
+    if (m_cal == Cal::Base || m_cal == Cal::Sent) // closed during the meter's run
+        stopRun();
+    if (m_cal == Cal::Abort)
+        return; // again once the meter is idle
     if (!m_taken || m_restored)
         return;
     m_queue.clear();
     m_busy = false;
     m_done = nullptr;
     m_progress->setVisible(false);
-    if (m_cal == Cal::Base) {
-        m_cal = Cal::None; // not sent yet: its delayed send sees that
-        emit wantPumpPause(false);
-    }
-    if (m_cal == Cal::Sent) { // closed during the meter's run: cancel it, restore once it is over
-        m_cal = Cal::Abort;
-        m_calStart.restart();
-        if (m_scope)
-            emit wantSet(QStringLiteral("SYST:CAL:ABOR"));
-        else
-            m_abortPending = true;
-        return;
-    }
-    if (m_cal == Cal::Abort)
-        return;
     if (!m_scope || !m_stateKnown) { // sent once the scope link is back
         m_restoreDeferred = true;
         return;
@@ -968,6 +975,7 @@ void CalWizard::startOnMeter()
     ++m_calGen;
     m_calBase.clear();
     m_calState.clear();
+    m_calSeen = false;
     m_calStart.restart();
     m_calStateAt.invalidate();
     m_act->setEnabled(false);
@@ -978,14 +986,48 @@ void CalWizard::startOnMeter()
     emit wantRequest(kTagCal, QStringLiteral("SYST:CAL:STAT?"), false); // the baseline
 }
 
-void CalWizard::calEnd(const QString &statusHtml)
+void CalWizard::calIdle()
 {
     m_cal = Cal::None;
     m_calState.clear();
     emit wantPumpPause(false);
     m_back->setText(tr("Back"));
     m_back->setEnabled(m_cur > 0);
+}
+
+void CalWizard::calEnd(const QString &statusHtml)
+{
+    calIdle();
     m_status->setText(statusHtml);
+}
+
+void CalWizard::offerStart()
+{
+    if (m_cur < 0)
+        return;
+    m_act->setVisible(true);
+    m_act->setEnabled(true);
+    m_act->setText(tr("Start on the meter"));
+    m_steps[m_cur].run = [this] { startOnMeter(); };
+}
+
+void CalWizard::sendAbort()
+{
+    m_abortPending = !m_scope;
+    if (m_scope)
+        emit wantSet(QStringLiteral("SYST:CAL:ABOR"));
+}
+
+void CalWizard::stopRun()
+{
+    if (m_cal == Cal::Base) {
+        ++m_calGen; // its delayed start is dropped
+        calIdle();
+    } else if (m_cal == Cal::Sent) { // the restore waits for the meter to be idle
+        m_cal = Cal::Abort;
+        m_calStart.restart();
+        sendAbort();
+    }
 }
 
 void CalWizard::calButton(const QString &text, const QString &cmd)
@@ -994,7 +1036,8 @@ void CalWizard::calButton(const QString &text, const QString &cmd)
     m_act->setVisible(true);
     m_act->setEnabled(true);
     m_steps[m_cur].run = [this, cmd] {
-        m_act->setEnabled(false); // until the state changes
+        m_act->setEnabled(false); // until the state changes, or 3 s without a change
+        m_calPress.restart();
         emit wantSet(cmd);
     };
 }
@@ -1025,25 +1068,23 @@ void CalWizard::calStatus(const QString &answer)
     const QString &kind = f[0], &state = f[1], &result = f[2];
     if (m_cal == Cal::Abort) {
         if (state == QLatin1String("IDLE")) {
-            m_cal = Cal::None;
-            emit wantPumpPause(false);
+            calIdle();
             restore();
         }
         return;
     }
     if (m_cal != Cal::Sent || m_cur < 0)
         return;
-    if (t == m_calBase) { // nothing changed since the start
+    if (!m_calSeen && t == m_calBase) { // nothing changed since the start
         if (m_calStart.elapsed() > 3000) {
             calEnd(tr("<b>The meter refused it.</b> It must show the scope screen with no menu open and USB "
                       "Remote off; a gain needs its span in range, the interleave CH1 alone with Interleave on. "
                       "The app's console shows the error."));
-            m_act->setEnabled(true);
-            m_act->setText(tr("Start on the meter"));
-            m_steps[m_cur].run = [this] { startOnMeter(); };
+            offerStart();
         }
         return;
     }
+    m_calSeen = true; // later replies equal to the baseline are this run's end (cancelled twice)
     if (kind != m_calKind)
         return;
     if (state != m_calState) {
@@ -1063,6 +1104,8 @@ void CalWizard::calStatus(const QString &answer)
         } else if (state == QLatin1String("RUN")) {
             m_act->setVisible(false);
         }
+    } else if (!m_act->isEnabled() && m_act->isVisible() && m_calPress.isValid() && m_calPress.elapsed() > 3000) {
+        m_act->setEnabled(true); // refused, or a retry that ended in the same step between two polls
     }
     if (state == QLatin1String("RUN")) {
         m_status->setText(kind == QLatin1String("INT") ? tr("Running on the meter...")
@@ -1086,9 +1129,7 @@ void CalWizard::calStatus(const QString &answer)
         m_act->setVisible(false);
         return finishStep(text + tr(" Select Next for the check after."));
     }
-    m_act->setVisible(true); // try again
-    m_act->setText(tr("Start on the meter"));
-    m_steps[m_cur].run = [this] { startOnMeter(); };
+    offerStart(); // try again
 }
 
 void CalWizard::checkIntl()
