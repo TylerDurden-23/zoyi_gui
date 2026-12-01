@@ -157,7 +157,7 @@ private:
     bool m_abortPending = false;             // ABOR owed once the link is back
     int m_calGen = 0;                        // a start's delayed send checks it is still that run
     QElapsedTimer m_calAsked, m_calStart, m_calStateAt;
-    QString m_calKind, m_calBase, m_calState; // STAT? kind (HZERO, SZERO, GAIN, INT), its reply before, the last state
+    QString m_calKind, m_calBase, m_calState; // STAT? kind (HZERO, SZERO, GAIN, INT), its run count before, the last state
     bool m_calSeen = false;                  // a reply other than the baseline: this run's
     bool calBusy() const { return m_cal != Cal::None; }
     void setInterleave(const QString &value); // ON/OFF/AUTO with the fetching paused

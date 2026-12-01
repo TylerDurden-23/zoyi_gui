@@ -1048,7 +1048,7 @@ void CalWizard::calStatus(const QString &answer)
     const QString t = answer.trimmed();
     const QStringList f = t.split(QLatin1Char(','));
     if (m_cal == Cal::Base) {
-        m_calBase = f.size() >= 4 ? t : QString();
+        m_calBase = f.size() >= 5 ? f[4] : QString(); // kind,state,result,percent,run[,a,b,c]
         const int gen = m_calGen;
         const QString cmd = m_cur >= 0 ? m_steps[m_cur].calCmd : QString();
         QTimer::singleShot(400, this, [this, gen, cmd] {
@@ -1063,7 +1063,7 @@ void CalWizard::calStatus(const QString &answer)
         });
         return;
     }
-    if (f.size() < 4)
+    if (f.size() < 5)
         return; // tick()'s deadline covers replies that never parse
     const QString &kind = f[0], &state = f[1], &result = f[2];
     if (m_cal == Cal::Abort) {
@@ -1075,7 +1075,7 @@ void CalWizard::calStatus(const QString &answer)
     }
     if (m_cal != Cal::Sent || m_cur < 0)
         return;
-    if (!m_calSeen && t == m_calBase) { // nothing changed since the start
+    if (!m_calSeen && f[4] == m_calBase) { // no run begun since the start
         if (m_calStart.elapsed() > 3000) {
             calEnd(tr("<b>The meter refused it.</b> It must show the scope screen with no menu open and USB "
                       "Remote off; a gain needs its span in range, the interleave CH1 alone with Interleave on. "
@@ -1084,7 +1084,7 @@ void CalWizard::calStatus(const QString &answer)
         }
         return;
     }
-    m_calSeen = true; // later replies equal to the baseline are this run's end (cancelled twice)
+    m_calSeen = true; // this run's (a later one would need another start)
     if (kind != m_calKind)
         return;
     if (state != m_calState) {
@@ -1098,8 +1098,8 @@ void CalWizard::calStatus(const QString &answer)
             m_status->setText(tr("The ground reading was refused: ground the tip and retry."));
         } else if (state == QLatin1String("REVIEW")) {
             calButton(tr("Save gain"), QStringLiteral("SYST:CAL:GAIN:SAVE"));
-            m_status->setText(f.size() >= 7 ? tr("Proposed gain %1 (in force %2), span %3 codes. Save keeps it, "
-                                                 "Cancel run drops it.").arg(f[4], f[5], f[6])
+            m_status->setText(f.size() >= 8 ? tr("Proposed gain %1 (in force %2), span %3 codes. Save keeps it, "
+                                                 "Cancel run drops it.").arg(f[5], f[6], f[7])
                                             : tr("Review the gain on the meter."));
         } else if (state == QLatin1String("RUN")) {
             m_act->setVisible(false);
@@ -1116,8 +1116,8 @@ void CalWizard::calStatus(const QString &answer)
         return;
     const bool ok = result == QLatin1String("COMPLETE") || result == QLatin1String("MEASURED");
     QString extra;
-    if (kind == QLatin1String("INT") && f.size() >= 7)
-        extra = tr(" Offset %1 codes at %2 MHz.").arg(f[4], f[6]);
+    if (kind == QLatin1String("INT") && f.size() >= 8)
+        extra = tr(" Offset %1 codes at %2 MHz.").arg(f[5], f[7]);
     else if (result == QLatin1String("SHADOWED"))
         extra = tr(" Hardware zero is in force: run Use factory zero on the meter first.");
     else if (result == QLatin1String("INPUT") || result == QLatin1String("NOTQUIET") || result == QLatin1String("CLIPPED"))
