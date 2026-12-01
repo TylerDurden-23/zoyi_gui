@@ -8,6 +8,7 @@
 #include "dmmpanel.h"
 #include "genpanel.h"
 #include "analysispanel.h"
+#include "calwizard.h"
 #include "measbar.h"
 #include "overview.h"
 #include "waveview.h"
@@ -130,6 +131,12 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, int mcpPort, QWidg
         m_saveMenu->addAction(tr("Shown frame (CSV)..."), this, [this] { saveCsv(false); });
         m_saveMenu->addAction(tr("Whole record (CSV)..."), this, [this] { saveCsv(true); });
         m_deviceAct = menu->addAction(tr("Device..."), this, &MainWindow::showDeviceInfo);
+        m_calAct = menu->addAction(tr("Scope calibration guide..."), this, [this] {
+            m_cal->show();
+            m_cal->raise();
+            m_cal->activateWindow();
+        });
+        m_calAct->setToolTip(tr("Step through the meter's scope calibration and check the result before and after"));
         m_analysisAct = menu->addAction(tr("FFT and Bode"));
         m_analysisAct->setCheckable(true);
         m_analysisAct->setEnabled(false);
@@ -384,6 +391,21 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, int mcpPort, QWidg
     connect(this, &MainWindow::wantLatestRequest, m_pump, &FramePump::requestLatest);
     connect(this, &MainWindow::wantSet, m_pump, &FramePump::sendCommand);
     connect(m_pump, &FramePump::reply, this, &MainWindow::onPumpReply);
+    m_cal = new CalWizard(this);
+    connect(m_pump, &FramePump::frame, m_cal, &CalWizard::onFrame);
+    connect(m_pump, &FramePump::stateChanged, m_cal, &CalWizard::onState);
+    connect(m_cal, &CalWizard::wantChannel, m_pump, &FramePump::setChannelValue);
+    connect(m_cal, &CalWizard::wantTimeScale, m_pump, &FramePump::stepTimeScale);
+    connect(m_cal, &CalWizard::wantTrigger, m_pump, &FramePump::setTriggerValue);
+    connect(m_cal, &CalWizard::wantRunStop, m_pump, &FramePump::runStop);
+    connect(m_cal, &CalWizard::wantSet, m_pump, &FramePump::sendCommand);
+    connect(m_cal, &CalWizard::wantRequest, this, &MainWindow::wantRequest);
+    connect(m_cal, &CalWizard::wantPumpPause, this, [this](bool pause) {
+        if (pause)
+            emit wantPumpStop();
+        else if (m_online && m_meterMode == QLatin1String("SCOP"))
+            emit wantPumpStart();
+    });
     connect(m_pump, &FramePump::capsKnown, this, &MainWindow::onCaps);
     auto *shotKey = new QShortcut(QKeySequence(QStringLiteral("Ctrl+P")), this);
     connect(shotKey, &QShortcut::activated, this, [this] {
@@ -567,6 +589,14 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, int mcpPort, QWidg
 
 void MainWindow::closeEvent(QCloseEvent *event)
 {
+    if (m_cal && m_cal->isVisible())
+        m_cal->close(); // sends the scope settings back
+    if (!m_forceQuit && !m_calWaited && m_cal && m_cal->restoring() && m_online) {
+        m_calWaited = true; // one wait of up to 3 s for them
+        QTimer::singleShot(3000, this, [this] { close(); });
+        event->ignore();
+        return;
+    }
     // SYST:PAR OFF must reach the meter before the worker goes: onClosed (or 4 s) closes again.
     if (!m_forceQuit && (m_leaving || leaveParallel())) {
         if (!m_quitting)
@@ -820,6 +850,9 @@ void MainWindow::onClosed()
 {
     m_online = false;
     m_idn.clear();
+    m_capsModel.clear();
+    if (m_cal)
+        m_cal->setLink(false, QString());
     m_port.clear();
     m_modeTimer->stop();
     m_connect->setText(tr("Connect"));
@@ -1030,6 +1063,8 @@ void MainWindow::onPumpReply(int tag, const QString &text, const QByteArray &raw
         m_gen->onReply(tag, text);
     } else if (tag >= AnalysisPanel::kTagFirst && tag <= AnalysisPanel::kTagLast) {
         m_analysis->onReply(tag, text, raw);
+    } else if (tag >= CalWizard::kTagFirst && tag <= CalWizard::kTagLast) {
+        m_cal->onReply(tag, text, raw);
     } else if (tag >= 60 && tag < 60 + m_infoVals.size()) {
         // ", " so the label can wrap the long comma lists (PERF, BOOT).
         QString t = text;
@@ -1045,6 +1080,8 @@ void MainWindow::onCaps(const DeviceCaps &caps)
 {
     m_analysis->setAvailable(caps.spec, caps.bode);
     m_analysisAct->setEnabled(caps.spec || caps.bode);
+    if (caps.cap)
+        m_capsModel = caps.model;
     if (caps.cap && caps.model + caps.fw != m_capsShown) {
         m_capsShown = caps.model + caps.fw;
         statusBar()->showMessage(tr("%1, OpenOSC %2").arg(caps.model, caps.fw), 6000);
@@ -1054,6 +1091,12 @@ void MainWindow::onCaps(const DeviceCaps &caps)
 
 void MainWindow::updateAnalysis()
 {
+    if (m_cal)
+        m_cal->setLink(m_online && m_meterMode == QLatin1String("SCOP"),
+                       !m_capsModel.isEmpty()                        ? m_capsModel
+                       : m_idn.contains(QLatin1String("ZT703S"))     ? QStringLiteral("ZT703S")
+                       : m_idn.contains(QLatin1String("ZT706S"))     ? QStringLiteral("ZT706S")
+                                                                     : QString());
     if (!m_analysis)
         return;
     m_analysis->setActive(m_online && m_meterMode == QLatin1String("SCOP") && m_analysisShown
@@ -1278,6 +1321,7 @@ void MainWindow::onResponse(qint64 cookie, const QString &cmd, const QString &an
             setLinkChip(QStringLiteral("#4ade80"),
                         QStringLiteral("%1 - %2 %3")
                             .arg(m_port, parts.at(0).trimmed(), parts.at(3).trimmed()));
+        updateAnalysis(); // the guide's model, when SYST:CAP? is not served
     }
 }
 

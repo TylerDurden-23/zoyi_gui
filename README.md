@@ -40,6 +40,11 @@ round trips per frame.
   meter's own spectrum while the meter shows its FFT view (Analyze → Display → FFT), in dBV
   with its Pk marker; the Bode tab follows a sweep run on the meter (gain and phase over a
   log axis, invalid points as gaps).
+- A scope calibration guide (**... → Scope calibration guide**). OpenOSC runs its calibrations
+  from the meter's own menu (Settings → Device → Scope calibration); the guide walks through
+  them and checks each one before and after with its own captures: zero error per range and
+  position, gain against a known DC voltage, CH2/CH1 amplitude on the 1 kHz output, and the
+  CH1 interleave step (ZT703S). It puts the scope settings back when it closes.
 
 Keyboard: Space starts or stops, A arms a single capture, C centres the
 trigger point.

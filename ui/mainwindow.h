@@ -90,6 +90,10 @@ private:
     class QAction *m_remoteAct = nullptr;
     class QMenu *m_saveMenu = nullptr;
     class QAction *m_deviceAct = nullptr;
+    class QAction *m_calAct = nullptr;
+    class CalWizard *m_cal = nullptr; // scope calibration guide
+    bool m_calWaited = false;         // quit waited once for its restore
+    QString m_capsModel;               // SYST:CAP? MODEL= of this link
     class QAction *m_autoReAct = nullptr;
     class QAction *m_parAct = nullptr; // SYST:PAR ON: mode changes keep the link (OpenOSC 0.22.10+)
     class QAction *m_allPortsAct = nullptr; // list every serial port, not only ZOYI meters
