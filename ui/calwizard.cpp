@@ -526,8 +526,23 @@ void CalWizard::onState(const DeviceState &s)
         restore();
     if (m_busy && m_done)
         apply(m_want); // the next stage, once the meter took the last one
-    else if (restoring() && apply(m_restore, true))
+    else if (restoring() && restoreStep())
         m_restoring.invalidate();
+}
+
+// The meter moves the trigger level with V/div and position: it goes back after them.
+bool CalWizard::restoreStep()
+{
+    if (!apply(m_restore, true))
+        return false;
+    const double lev = m_saved.trig.level, scal = m_saved.ch[m_saved.trig.source == 2 ? 1 : 0].scal;
+    if (!std::isfinite(lev) || std::abs(m_state.trig.level - lev) <= 0.025 * scal) // the meter rounds to a code (0.0375 div)
+        return true;
+    if (!m_levSent.isValid() || m_levSent.elapsed() > 1500) {
+        m_levSent.restart();
+        emit wantTrigger(DeviceState::TLev, lev);
+    }
+    return false;
 }
 
 bool CalWizard::restoring() const
@@ -541,7 +556,7 @@ void CalWizard::onFrame(const WaveFrame &f)
     m_running = f.running;
     if (!m_busy || !m_done || m_since.elapsed() < 300)
         return;
-    // The frame must show the requested settings.
+    // The frame must show the requested settings. A software zero moves the frame's offset by a few codes.
     bool match = f.settled && f.running && (!m_want.intl || m_intlActive) && std::abs(f.scal - m_want.tscal) <= 0.02 * m_want.tscal;
     for (int c = 0; c < 2 && match; ++c) {
         const Chan &w = m_want.ch[c];
@@ -549,7 +564,7 @@ void CalWizard::onFrame(const WaveFrame &f)
             continue;
         const ChannelFrame &ch = f.ch[c];
         match = ch.valid && ch.count > 0 && std::abs(ch.vdiv - w.scal) <= 0.03 * w.scal &&
-                std::abs(ch.offs - w.offs) <= 0.1 * w.scal && (!m_want.raw || c != 0 || ch.stride == 1);
+                std::abs(ch.offs - w.offs) <= 0.5 * w.scal && (!m_want.raw || c != 0 || ch.stride == 1);
     }
     if (!match)
         return; // tick() re-sends and times out
@@ -818,7 +833,7 @@ void CalWizard::tick()
         } else if (m_scope && m_stateKnown) {
             apply(m_want); // a set the app dropped (e.g. the timebase while stopped) goes again
         }
-    } else if (restoring() && !m_restoreDeferred && m_scope && m_stateKnown && apply(m_restore, true)) {
+    } else if (restoring() && !m_restoreDeferred && m_scope && m_stateKnown && restoreStep()) {
         m_restoring.invalidate();
     }
     if (m_busy && m_want.intl && m_scope && (!m_intlAsked.isValid() || m_intlAsked.elapsed() > 700)) {
@@ -858,7 +873,7 @@ void CalWizard::restore()
     }
     m_restore.tscal = m_savedT;
     m_restoring.restart();
-    apply(m_restore, true);
+    restoreStep();
     emit wantTrigger(DeviceState::TSwe, m_savedSweep);
     emit wantRunStop(m_savedRun);
 }

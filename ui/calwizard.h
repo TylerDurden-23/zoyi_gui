@@ -86,6 +86,7 @@ private:
     void finishStep(const QString &result);
     void restore();     // the user's scope settings, once
     void take();        // ... taken before the app changes them
+    bool restoreStep();  // one pass of the restore; true once all is back
     bool apply(const Setup &s, bool hidden = false); // hidden: also set channels left off; true: all in force
     void measure(const Setup &s, int frames, Done done);
     void measureNext(); // runs the queued points of a sweep
@@ -145,7 +146,7 @@ private:
     bool m_busy = false;
     struct Sent { double value = 0; QElapsedTimer at; };
     Sent m_sent[2][DeviceState::FieldCount]; // last set per channel and field, not repeated while in flight
-    QElapsedTimer m_tsent;
+    QElapsedTimer m_tsent, m_levSent;
     Setup m_want;
     Done m_done;
     int m_frames = 0, m_skip = 0;
