@@ -851,8 +851,10 @@ void MainWindow::onClosed()
     m_online = false;
     m_idn.clear();
     m_capsModel.clear();
-    if (m_cal)
+    if (m_cal) {
         m_cal->setLink(false, QString());
+        m_cal->setCalCaps({});
+    }
     m_port.clear();
     m_modeTimer->stop();
     m_connect->setText(tr("Connect"));
@@ -1082,6 +1084,8 @@ void MainWindow::onCaps(const DeviceCaps &caps)
     m_analysisAct->setEnabled(caps.spec || caps.bode);
     if (caps.cap)
         m_capsModel = caps.model;
+    if (m_cal)
+        m_cal->setCalCaps(caps.cal);
     if (caps.cap && caps.model + caps.fw != m_capsShown) {
         m_capsShown = caps.model + caps.fw;
         statusBar()->showMessage(tr("%1, OpenOSC %2").arg(caps.model, caps.fw), 6000);

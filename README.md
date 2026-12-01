@@ -44,7 +44,9 @@ round trips per frame.
   from the meter's own menu (Settings → Device → Scope calibration); the guide walks through
   them and checks each one before and after with its own captures: zero error per range and
   position, gain against a known DC voltage, CH2/CH1 amplitude on the 1 kHz output, and the
-  CH1 interleave step (ZT703S). It puts the scope settings back when it closes.
+  CH1 interleave step (ZT703S). It puts the scope settings back when it closes. On firmware that
+  lists `CAL` in `SYST:CAP?` (the fletto2 test builds) it can also start the zero, gain and
+  interleave procedures itself.
 
 Keyboard: Space starts or stops, A arms a single capture, C centres the
 trigger point.

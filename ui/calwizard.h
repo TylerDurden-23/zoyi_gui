@@ -35,6 +35,7 @@ public:
     static constexpr int kTagLast = 209;
 
     void setLink(bool scope, const QString &model); // connected in scope mode (model "ZT703S")
+    void setCalCaps(const QStringList &cal);        // SYST:CAP? CAL=: procedures the app can start
     void onFrame(const WaveFrame &f);
     void onState(const DeviceState &s);
     void onReply(int tag, const QString &text, const QByteArray &raw);
@@ -77,6 +78,7 @@ private:
         Action action = Action::None;
         std::function<void()> run; // Measure: starts the check
         QString result;
+        QString cal, calCmd;       // Meter: SYST:CAL kind (ZERO, GAIN, INT) and its start
     };
 
     QWidget *buildSetup();
@@ -137,6 +139,13 @@ private:
     QElapsedTimer m_intlAsked, m_intlOn;
     int m_intlTries = 0;        // ACQ:INT restore: checked and re-sent after the timebase is back
     void checkIntl();
+    void startOnMeter();                     // the step's SYST:CAL start
+    void calStatus(const QString &answer);   // SYST:CAL:STAT?
+    void calButton(const QString &text, const QString &cmd); // the step's action: a SYST:CAL command
+    QStringList m_calCaps;
+    bool m_calRunning = false, m_calSeen = false; // started from the app; STAT? showed it running
+    QElapsedTimer m_calAsked, m_calStart;
+    QString m_calKind;                       // STAT?'s kind for it (HZERO, SZERO, GAIN, INT)
     void setInterleave(const QString &value); // ON/OFF/AUTO with the fetching paused
 
     QVector<Step> m_steps;

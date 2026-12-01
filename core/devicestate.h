@@ -63,6 +63,7 @@ struct DeviceCaps {
     bool cap = false;   // SYST:CAPabilities? (firmware that lists its data kinds)
     QString model, fw;  // its MODEL= and FW=
     QStringList data;   // its DATA= kinds (WAVE, SPEC, BODE, ...)
+    QStringList cal;    // its CAL= procedures SYST:CAL starts (ZERO, GAIN, INT)
     bool spec = false;  // WAV:SPECtrum? (FFT view bins)
     bool bode = false;  // BODE:STATe? / BODE:DATA?
     bool peak = false;  // WAV:POIN:MODE PEAK (min/max decimation, 0.18.0)
@@ -86,6 +87,8 @@ struct DeviceCaps {
                 fw = value;
             else if (key == QLatin1String("DATA"))
                 data = value.split(QLatin1Char(';'), Qt::SkipEmptyParts);
+            else if (key == QLatin1String("CAL"))
+                cal = value.split(QLatin1Char(';'), Qt::SkipEmptyParts);
         }
         spec = data.contains(QLatin1String("SPEC"));
         bode = data.contains(QLatin1String("BODE"));
