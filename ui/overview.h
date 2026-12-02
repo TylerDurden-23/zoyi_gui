@@ -39,6 +39,7 @@ private:
     struct VMap {
         bool ok[2] = {false, false};
         double vdiv[2] = {0.0, 0.0}, offs[2] = {0.0, 0.0};
+        bool swapped = false; // colors follow the meter's channel swap
         bool operator==(const VMap &o) const;
     };
     VMap currentMap() const;

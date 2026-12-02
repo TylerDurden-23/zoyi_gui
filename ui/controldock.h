@@ -1,12 +1,17 @@
 #pragma once
 
 #include <QElapsedTimer>
+#include <QList>
+#include <QPair>
 #include <QTimer>
 #include <QWidget>
 
 #include "core/devicestate.h"
 
 class QComboBox;
+class QFrame;
+class QHBoxLayout;
+class QVBoxLayout;
 class QLabel;
 class QPushButton;
 
@@ -26,6 +31,7 @@ public slots:
     void setOnline(bool online);
     void setCollapsed(bool collapsed);
     void setCursorReadout(int mode, double tA, double tB, double vA, double vB, int ch);
+    void relabelChannels(); // theme::setChannelsSwapped: names, colors and card order
 
 signals:
     void channelValue(int ch, int field, double value); // DeviceState::Field
@@ -43,6 +49,7 @@ private:
     // Trigger card.
     struct TrigCard {
         QComboBox *type = nullptr; // TRIG:MODE
+        QHBoxLayout *srcRow = nullptr;
         QPushButton *src[2] = {nullptr, nullptr};
         QPushButton *rise = nullptr, *fall = nullptr;
         QLabel *level = nullptr;
@@ -58,10 +65,13 @@ private:
     QPushButton *m_curTime = nullptr;
     QPushButton *m_curLevel = nullptr;
     QPushButton *m_curCh = nullptr;
+    int m_curChIdx = 0; // physical input the level cursors read
     QLabel *m_curReadout = nullptr;
     bool m_online = false;
 
     struct Card {
+        QFrame *frame = nullptr;
+        QLabel *name = nullptr;
         QPushButton *on = nullptr;
         QLabel *probeLbl = nullptr;
         QLabel *scale = nullptr;
@@ -78,6 +88,8 @@ private:
 
     QWidget *buildSummaryBox();
     struct SumCard {
+        QFrame *frame = nullptr;
+        QLabel *name = nullptr;
         QLabel *scale = nullptr;
         QLabel *meta = nullptr;
         QLabel *pos = nullptr;
@@ -91,6 +103,9 @@ private:
     QWidget *m_fullBox = nullptr;
     QWidget *m_sumBox = nullptr;
     SumCard m_sumCh[2];
+    QVBoxLayout *m_cardLay = nullptr, *m_sumLay = nullptr;
+    QList<QPair<QWidget *, QString>> m_chTips[2]; // tooltips with the channel's name as %1
+    void chTip(int c, QWidget *w, const QString &format);
     SumTrig m_sumTrig;
     QLabel *m_sumCur = nullptr;
     bool m_collapsed = false;

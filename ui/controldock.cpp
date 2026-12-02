@@ -1,4 +1,5 @@
 #include "controldock.h"
+#include "theme.h"
 
 #include <QButtonGroup>
 #include <QComboBox>
@@ -26,7 +27,6 @@ constexpr int kMvCount = int(sizeof kMv / sizeof kMv[0]);
 // CHAN:PROB presets (scope::ProbeAttenuation::Values).
 const int kProbes[] = {1, 10, 20, 50, 100, 200, 500, 1000, 10000};
 constexpr int kProbeCount = int(sizeof kProbes / sizeof kProbes[0]);
-const QColor kChColor[2] = {QColor(0xfa, 0xcc, 0x15), QColor(0x38, 0xbd, 0xf8)};
 
 void repolish(QWidget *w)
 {
@@ -147,6 +147,7 @@ ControlDock::ControlDock(QWidget *parent)
     auto *fullLay = new QVBoxLayout(m_fullBox);
     fullLay->setContentsMargins(0, 0, 0, 0);
     fullLay->setSpacing(8);
+    m_cardLay = fullLay;
     fullLay->addWidget(buildCard(0));
     fullLay->addWidget(buildCard(1));
     fullLay->addWidget(buildTrigCard());
@@ -168,7 +169,38 @@ ControlDock::ControlDock(QWidget *parent)
             applyState(m_pending);
         }
     });
+    relabelChannels();
     setOnline(false);
+}
+
+void ControlDock::chTip(int c, QWidget *w, const QString &format)
+{
+    m_chTips[c].append({w, format});
+}
+
+void ControlDock::relabelChannels()
+{
+    for (int c = 0; c < 2; ++c) {
+        const QString title = QStringLiteral("<span style=\"color:%1\">&#9632;</span> %2")
+                                  .arg(theme::channelColor(c).name(), theme::channelName(c));
+        m_card[c].name->setText(title);
+        m_sumCh[c].name->setText(title);
+        m_trig.src[c]->setText(theme::channelName(c));
+        for (const auto &t : m_chTips[c])
+            t.first->setToolTip(t.second.arg(theme::channelName(c)));
+    }
+    // The meter's screen order: CH1 first.
+    for (int d = 1; d >= 0; --d) {
+        const int c = theme::physicalChannel(d);
+        m_cardLay->removeWidget(m_card[c].frame);
+        m_cardLay->insertWidget(0, m_card[c].frame);
+        m_sumLay->removeWidget(m_sumCh[c].frame);
+        m_sumLay->insertWidget(0, m_sumCh[c].frame);
+        m_trig.srcRow->removeWidget(m_trig.src[c]);
+        m_trig.srcRow->insertWidget(2, m_trig.src[c], 1); // after the label and its spacing
+    }
+    m_curCh->setText(theme::channelName(m_curChIdx));
+    refreshTrig();
 }
 
 QWidget *ControlDock::buildSummaryBox()
@@ -177,6 +209,7 @@ QWidget *ControlDock::buildSummaryBox()
     auto *lay = new QVBoxLayout(box);
     lay->setContentsMargins(0, 0, 0, 0);
     lay->setSpacing(8);
+    m_sumLay = lay;
 
     auto makeSumCard = [&](const QString &colorHex, const QString &title) {
         auto *card = new QFrame(box);
@@ -196,7 +229,9 @@ QWidget *ControlDock::buildSummaryBox()
     };
 
     for (int c = 0; c < 2; ++c) {
-        auto [card, v] = makeSumCard(kChColor[c].name(), QStringLiteral("CH%1").arg(c + 1));
+        auto [card, v] = makeSumCard(theme::channelColor(c).name(), theme::channelName(c));
+        m_sumCh[c].frame = card;
+        m_sumCh[c].name = qobject_cast<QLabel *>(v->itemAt(0)->widget());
         m_sumCh[c].scale = new QLabel(QStringLiteral("--"), card);
         m_sumCh[c].scale->setProperty("cls", QStringLiteral("sumBig"));
         m_sumCh[c].meta = new QLabel(QStringLiteral("--"), card);
@@ -272,18 +307,16 @@ QWidget *ControlDock::buildCard(int c)
     const int ch = c + 1;
     auto *card = new QFrame(this);
     card->setObjectName(QStringLiteral("card"));
+    k.frame = card;
     auto *v = new QVBoxLayout(card);
     v->setContentsMargins(10, 9, 10, 9);
     v->setSpacing(6);
 
     // Header: swatch + name, probe label, display switch.
     auto *h = new QHBoxLayout;
-    auto *name = new QLabel(QStringLiteral("<span style=\"color:%1\">&#9632;</span> CH%2")
-                                .arg(kChColor[c].name())
-                                .arg(ch),
-                            card);
-    name->setProperty("cls", QStringLiteral("cardTitle"));
-    h->addWidget(name);
+    k.name = new QLabel(card);
+    k.name->setProperty("cls", QStringLiteral("cardTitle"));
+    h->addWidget(k.name);
     h->addStretch(1);
     k.probeLbl = new QLabel(card);
     k.probeLbl->setProperty("cls", QStringLiteral("dim"));
@@ -292,7 +325,7 @@ QWidget *ControlDock::buildCard(int c)
     k.on->setProperty("cls", QStringLiteral("switch"));
     k.on->setCheckable(true);
     k.on->setFocusPolicy(Qt::NoFocus);
-    k.on->setToolTip(tr("Show or hide CH%1").arg(ch));
+    chTip(c, k.on, tr("Show or hide %1"));
     connect(k.on, &QPushButton::clicked, this,
             [this, ch](bool on) { emit channelValue(ch, DeviceState::Disp, on ? 1.0 : 0.0); });
     h->addWidget(k.on);
@@ -301,8 +334,10 @@ QWidget *ControlDock::buildCard(int c)
     // V/div: arrows around a big value.
     auto *vd = new QHBoxLayout;
     vd->setSpacing(6);
-    auto *up = arrow(kUp, tr("Increase CH%1 V/div (wider voltage range)").arg(ch), card);
-    auto *dn = arrow(kDown, tr("Decrease CH%1 V/div (zoom in vertically)").arg(ch), card);
+    auto *up = arrow(kUp, QString(), card);
+    auto *dn = arrow(kDown, QString(), card);
+    chTip(c, up, tr("Increase %1 V/div (wider voltage range)"));
+    chTip(c, dn, tr("Decrease %1 V/div (zoom in vertically)"));
     k.scale = value(card);
     k.scale->setProperty("big", true);
     connect(up, &QPushButton::clicked, this, [this, c] { stepScale(c, +1); });
@@ -317,13 +352,15 @@ QWidget *ControlDock::buildCard(int c)
     auto *pr = new QHBoxLayout;
     pr->setSpacing(5);
     pr->addWidget(rowLabel(tr("Position"), card));
-    auto *pu = arrow(kUp, tr("Move CH%1 trace up").arg(ch), card);
-    auto *pd = arrow(kDown, tr("Move CH%1 trace down").arg(ch), card);
+    auto *pu = arrow(kUp, QString(), card);
+    auto *pd = arrow(kDown, QString(), card);
+    chTip(c, pu, tr("Move %1 trace up"));
+    chTip(c, pd, tr("Move %1 trace down"));
     k.pos = value(card);
     auto *pz = new QPushButton(QStringLiteral("0"), card);
     pz->setProperty("cls", QStringLiteral("iconbtn"));
     pz->setFocusPolicy(Qt::NoFocus);
-    pz->setToolTip(tr("Move CH%1 back to the center line").arg(ch));
+    chTip(c, pz, tr("Move %1 back to the center line"));
     connect(pu, &QPushButton::clicked, this, [this, c] { stepPos(c, +0.2); });
     connect(pd, &QPushButton::clicked, this, [this, c] { stepPos(c, -0.2); });
     connect(pz, &QPushButton::clicked, this,
@@ -364,7 +401,7 @@ QWidget *ControlDock::buildCard(int c)
     k.prob->setFocusPolicy(Qt::NoFocus);
     for (int p : kProbes)
         k.prob->addItem(QStringLiteral("%1x").arg(p));
-    k.prob->setToolTip(tr("CH%1 probe attenuation").arg(ch));
+    chTip(c, k.prob, tr("%1 probe attenuation"));
     connect(k.prob, QOverload<int>::of(&QComboBox::activated), this, [this, ch](int i) {
         if (i >= 0 && i < kProbeCount)
             emit channelValue(ch, DeviceState::Prob, kProbes[i]);
@@ -410,7 +447,7 @@ QWidget *ControlDock::buildTrigCard()
 
     // One segmented row: label + buttons in an exclusive group.
     auto segRow = [&](const QString &label, std::initializer_list<QPushButton **> btns,
-                      std::initializer_list<QString> texts) {
+                      std::initializer_list<QString> texts) -> QHBoxLayout * {
         auto *r = new QHBoxLayout;
         r->setSpacing(0);
         r->addWidget(rowLabel(label, card));
@@ -423,11 +460,12 @@ QWidget *ControlDock::buildTrigCard()
             r->addWidget(*b, 1);
         }
         v->addLayout(r);
+        return r;
     };
 
-    segRow(tr("Source"), {&k.src[0], &k.src[1]}, {QStringLiteral("CH1"), QStringLiteral("CH2")});
+    k.srcRow = segRow(tr("Source"), {&k.src[0], &k.src[1]}, {QStringLiteral("CH1"), QStringLiteral("CH2")});
     for (int i = 0; i < 2; ++i) {
-        k.src[i]->setToolTip(tr("Trigger on CH%1 (channel must be on)").arg(i + 1));
+        chTip(i, k.src[i], tr("Trigger on %1 (channel must be on)"));
         connect(k.src[i], &QPushButton::clicked, this,
                 [this, i] { emit triggerValue(DeviceState::TSour, i + 1); });
     }
@@ -542,9 +580,9 @@ QWidget *ControlDock::buildCursorCard()
     connect(m_curTime, &QPushButton::toggled, this, emitMode);
     connect(m_curLevel, &QPushButton::toggled, this, emitMode);
     connect(m_curCh, &QPushButton::clicked, this, [this] {
-        const int ch = m_curCh->text() == QLatin1String("CH1") ? 1 : 0;
-        m_curCh->setText(QStringLiteral("CH%1").arg(ch + 1));
-        emit cursorChannelChanged(ch);
+        m_curChIdx = 1 - m_curChIdx;
+        m_curCh->setText(theme::channelName(m_curChIdx));
+        emit cursorChannelChanged(m_curChIdx);
     });
     return card;
 }
@@ -565,8 +603,8 @@ void ControlDock::setCursorReadout(int mode, double tA, double tB, double vA, do
         }
     }
     if (mode & 2) {
-        lparts << tag.arg(QStringLiteral("A%1").arg(ch + 1)) + fmt::volts(vA);
-        lparts << tag.arg(QStringLiteral("B%1").arg(ch + 1)) + fmt::volts(vB);
+        lparts << tag.arg(QStringLiteral("A%1").arg(theme::channelNumber(ch))) + fmt::volts(vA);
+        lparts << tag.arg(QStringLiteral("B%1").arg(theme::channelNumber(ch))) + fmt::volts(vB);
         lparts << tag.arg(QStringLiteral("dV")) + fmt::volts(vB - vA);
     }
     const QString sep = QStringLiteral("&nbsp;&nbsp;");
@@ -615,7 +653,7 @@ void ControlDock::refreshTrig()
 
     const QString dash = QStringLiteral("--");
     if (sourKnown || slopKnown) {
-        const QString src = sourKnown ? QStringLiteral("CH%1").arg(t.source) : dash;
+        const QString src = sourKnown ? theme::channelName(t.source - 1) : dash;
         const QString slp = slopKnown ? (t.rising ? QStringLiteral("\u2197") : QStringLiteral("\u2198")) : QString();
         m_sumTrig.main->setText(src + (slp.isEmpty() ? QString() : QLatin1Char(' ') + slp));
     } else {

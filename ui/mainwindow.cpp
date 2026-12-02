@@ -488,7 +488,7 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, int mcpPort, QWidg
         // The meter has no SCPI for it: the middle of the shown frame's band.
         const ChannelFrame &cf = m_view->frame().ch[source - 1];
         if (!m_view->hasFrame() || !cf.valid || cf.v.isEmpty()) {
-            statusBar()->showMessage(tr("50%: no CH%1 data yet").arg(source), 4000);
+            statusBar()->showMessage(tr("50%: no %1 data yet").arg(theme::channelName(source - 1)), 4000);
             return;
         }
         float lo = cf.v.first(), hi = lo;
@@ -508,6 +508,7 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, int mcpPort, QWidg
         m_pump->setTriggerValue(DeviceState::TLev, v);
     });
     connect(m_pump, &FramePump::stateChanged, this, [this](const DeviceState &s) {
+        applySwap((s.tele.known & (1 << DeviceState::YSwap)) && s.tele.swap);
         m_view->setTrigger(s.trig.source, s.trig.level,
                            s.trig.known & (1 << DeviceState::TLev));
         setStatusTele(s.tele.srat, s.tele.mdep, s.tele.coreHz, s.tele.known);
@@ -916,11 +917,22 @@ void MainWindow::onClosed()
     m_controls->setOnline(false);
     m_horiz->setOnline(false);
     m_meas->setOnline(false);
+    applySwap(false);
     m_view->setTrigger(1, 0.0, false);
     m_statLed->setText(QStringLiteral("<span style=\"color:#64748b\">&#9679;</span>"));
     m_statTrig->setText(tr("offline"));
     m_statAcq->clear();
     m_statCore->clear();
+}
+
+void MainWindow::applySwap(bool on)
+{
+    if (on == theme::channelsSwapped())
+        return;
+    theme::setChannelsSwapped(on);
+    m_controls->relabelChannels();
+    m_meas->relabel();
+    m_view->channelsRelabeled(); // the strip follows through its own poll
 }
 
 void MainWindow::setStatusTele(double srat, int mdep, double coreHz, int known)

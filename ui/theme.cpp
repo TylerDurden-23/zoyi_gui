@@ -495,4 +495,39 @@ QToolTip {
         .replace(QStringLiteral("%MONO%"), mono);
 }
 
+namespace {
+bool g_swapped = false;
+}
+
+void setChannelsSwapped(bool on)
+{
+    g_swapped = on;
+}
+
+bool channelsSwapped()
+{
+    return g_swapped;
+}
+
+QColor channelColor(int c)
+{
+    static const QColor kColor[2] = {QColor(0xfa, 0xcc, 0x15), QColor(0x38, 0xbd, 0xf8)};
+    return kColor[channelNumber(c) - 1];
+}
+
+int channelNumber(int c)
+{
+    return (g_swapped ? 1 - qBound(0, c, 1) : qBound(0, c, 1)) + 1;
+}
+
+QString channelName(int c)
+{
+    return QStringLiteral("CH%1").arg(channelNumber(c));
+}
+
+int physicalChannel(int d)
+{
+    return g_swapped ? 1 - qBound(0, d, 1) : qBound(0, d, 1);
+}
+
 } // namespace theme

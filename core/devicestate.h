@@ -38,15 +38,16 @@ struct Telemetry {
     // MEAS:FCNT:QUAL? "CLEAN|FILTERED|UNVERIFIED|UNCERTAIN|CHANGING,<filter>".
     double fcnt = 0.0;
     int fqual = -1;      // index into the names above, -1 unknown
+    bool swap = false;   // DISP:SWAP?: the meter shows input 1 as CH2 (firmware with DATA SWAP)
     int known = 0;       // bit per TeleField
 };
 
 struct DeviceState {
     enum Field { Disp = 0, Scal, Offs, Coup, Prob, FieldCount };
     enum TrigField { TSour = 0, TSlop, TLev, TSwe, TNrej, TMode, TrigFieldCount };
-    enum TeleField { YSrat = 0, YMdep, YPerf, YRoll, YFcnt, YFqual, TeleFieldCount };
+    enum TeleField { YSrat = 0, YMdep, YPerf, YRoll, YFcnt, YFqual, YSwap, TeleFieldCount };
     // Poll index layout: channels 0-9 (ch * FieldCount + field), trigger
-    // 10-15, telemetry 16-21.
+    // 10-15, telemetry 16-22.
     static constexpr int kTrigBase = 2 * FieldCount;
     static constexpr int kTeleBase = kTrigBase + TrigFieldCount;
     static constexpr int kPollCount = kTeleBase + TeleFieldCount;

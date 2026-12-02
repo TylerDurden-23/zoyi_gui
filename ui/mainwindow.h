@@ -150,6 +150,7 @@ private:
     QLabel *m_statAcq = nullptr;
     QLabel *m_statCore = nullptr;
     void setStatusTele(double srat, int mdep, double coreHz, int known);
+    void applySwap(bool on); // the meter's Swap CH1/CH2 (DISP:SWAP?)
     QPlainTextEdit *m_console = nullptr;
     QLineEdit *m_input = nullptr;
     WaveView *m_view = nullptr;

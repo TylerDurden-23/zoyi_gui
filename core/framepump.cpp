@@ -384,6 +384,9 @@ void FramePump::capsDone()
                        m_caps.cap ? m_caps.model + QLatin1Char(' ') + m_caps.data.join(QLatin1Char(' '))
                                   : QStringLiteral("no")));
     emit capsKnown(m_caps);
+    const int swap = DeviceState::kTeleBase + DeviceState::YSwap;
+    if (m_active && m_client && pollServed(swap))
+        submitPoll(swap, SPoll, false); // the labels at once, not a poll round later
 }
 
 void FramePump::request(int tag, const QString &cmd, bool raw)
@@ -1704,14 +1707,14 @@ const char *const kFieldCmd[DeviceState::FieldCount] = {"DISP", "SCAL", "OFFS", 
 } // namespace
 
 namespace {
-// Poll indices 10-21: trigger, then telemetry (DeviceState layout).
+// Poll indices 10-22: trigger, then telemetry (DeviceState layout).
 const char *const kTrigCmd[DeviceState::TrigFieldCount] = {
     "TRIG:EDGE:SOUR", "TRIG:EDGE:SLOP", "TRIG:EDGE:LEV", "TRIG:SWE", "TRIG:EDGE:NREJ", "TRIG:MODE"};
 const char *const kTrigModes[5] = {"EDGE", "PULS", "RUNT", "SLOP", "VID"};
 const char *const kTeleCmd[DeviceState::TeleFieldCount] = {
-    "ACQ:SRAT", "ACQ:MDEP", "SYST:PERF", "ACQ:ROLL", "MEAS:FCNT", "MEAS:FCNT:QUAL"};
-// Gap between poll queries. 22 queries at 60 ms: a knob turn on the meter
-// shows within about 1.3 s.
+    "ACQ:SRAT", "ACQ:MDEP", "SYST:PERF", "ACQ:ROLL", "MEAS:FCNT", "MEAS:FCNT:QUAL", "DISP:SWAP"};
+// Gap between poll queries. 23 queries at 60 ms: a knob turn on the meter
+// shows within about 1.4 s.
 constexpr int kPollGapMs = 60;
 } // namespace
 
@@ -1943,6 +1946,14 @@ bool FramePump::applyTrigPoll(int idx, const QString &answer)
         setD(y.fcnt, v, first);
         break;
     }
+    case DeviceState::YSwap: {
+        if (!answer.startsWith(QLatin1Char('0')) && !answer.startsWith(QLatin1Char('1')))
+            return false;
+        const bool v = answer.startsWith(QLatin1Char('1'));
+        changed = first || v != y.swap;
+        y.swap = v;
+        break;
+    }
     case DeviceState::YFqual: {
         static const char *const kQual[5] = {"CLEAN", "FILTERED", "UNVERIFIED", "UNCERTAIN",
                                              "CHANGING"};
@@ -1978,6 +1989,8 @@ bool FramePump::pollServed(int idx) const
 {
     if (idx == DeviceState::kTrigBase + DeviceState::TMode)
         return !m_noTrigMode;
+    if (idx == DeviceState::kTeleBase + DeviceState::YSwap)
+        return m_caps.done && m_caps.data.contains(QLatin1String("SWAP"));
     return true;
 }
 

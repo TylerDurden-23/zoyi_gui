@@ -54,7 +54,6 @@ QString fmtAxisTime(double t, double div)
     return QStringLiteral("%1 %2").arg(QString::number(val, 'f', dec), unit);
 }
 
-const QColor kChColor[2] = {QColor(0xfa, 0xcc, 0x15), QColor(0x38, 0xbd, 0xf8)};
 
 // Phosphor time constant: the layer retains this fraction per 16.67 ms of
 // WALL time (a 60 f/s CRT), independent of the frame rate the scope
@@ -167,7 +166,7 @@ WaveView::WaveView(QWidget *parent)
             agrp->addAction(a);
             avgActs << a;
         }
-        QAction *xy = m.addAction(tr("XY (CH1 = X, CH2 = Y)"));
+        QAction *xy = m.addAction(tr("XY (%1 = X, %2 = Y)").arg(theme::channelName(0), theme::channelName(1)));
         m.addSeparator();
         QAction *clean = m.addAction(tr("Clean view (F11)"));
         sinc->setCheckable(true);
@@ -298,7 +297,7 @@ void WaveView::drawXY(QPainter &p, const Grid &g)
     if (!x.valid || !y.valid || x.v.isEmpty() || y.v.isEmpty() || x.vdiv <= 0.0
         || y.vdiv <= 0.0) {
         p.setPen(QColor(0x94, 0xa3, 0xb8));
-        p.drawText(QRect(g.x, g.y, g.w, g.h), Qt::AlignCenter, tr("XY needs CH1 and CH2 on"));
+        p.drawText(QRect(g.x, g.y, g.w, g.h), Qt::AlignCenter, tr("XY needs %1 and %2 on").arg(theme::channelName(0), theme::channelName(1)));
         return;
     }
     const double div = g.h / 8.0;
@@ -906,7 +905,7 @@ void WaveView::drawTraces(QPainter &p, const Grid &g)
         }
 
         // Glow pass then crisp pass.
-        QColor glowC = kChColor[c];
+        QColor glowC = theme::channelColor(c);
         glowC.setAlpha(0x33);
         // A busy polyline (many tall segments) is slow to stroke with wide
         // AA pens: one draw took 1.8 s on a zoom-in at about 1 px per
@@ -959,7 +958,7 @@ void WaveView::drawTraces(QPainter &p, const Grid &g)
             p.setPen(Qt::NoPen);
             p.setBrush(glowC);
             p.drawPolygon(thickLineBand(poly, 1.5, step));
-            p.setBrush(kChColor[c]);
+            p.setBrush(theme::channelColor(c));
             p.drawPolygon(thickLineBand(poly, 0.8, step));
             p.setBrush(Qt::NoBrush);
         }
@@ -1025,14 +1024,14 @@ void WaveView::drawTraces(QPainter &p, const Grid &g)
                     band.closeSubpath();
                     k = e;
                 }
-                p.fillPath(band, pass == 0 ? glowC : kChColor[c]);
+                p.fillPath(band, pass == 0 ? glowC : theme::channelColor(c));
             }
             p.setRenderHint(QPainter::Antialiasing, true);
         }
         // Real samples as dots once they are far enough apart to matter.
         if (cf.stride == 1 && pxPerSample >= 10.0) {
             p.setPen(Qt::NoPen);
-            p.setBrush(kChColor[c]);
+            p.setBrush(theme::channelColor(c));
             for (int i = i0; i <= i1; ++i) {
                 const double t = cf.xorig + double(i) * cf.xinc;
                 const double x = g.x + g.w * (t - t0) / m_span;
@@ -1118,12 +1117,12 @@ void WaveView::paintEvent(QPaintEvent *event)
         tag.append(QPointF(g.x - 8, ty - 5));
         tag.append(QPointF(g.x - 8, ty + 5));
         p.setPen(Qt::NoPen);
-        p.setBrush(kChColor[c]);
+        p.setBrush(theme::channelColor(c));
         p.drawPolygon(tag);
-        p.setPen(kChColor[c]);
+        p.setPen(theme::channelColor(c));
         p.setFont(tagFont);
         p.drawText(QRectF(0, ty - 7, g.x - 10, 14),
-                   Qt::AlignVCenter | Qt::AlignRight, QString::number(c + 1));
+                   Qt::AlignVCenter | Qt::AlignRight, QString::number(theme::channelNumber(c)));
     }
 
     // Trigger level: faint dotted line across the grid
@@ -1775,12 +1774,16 @@ void WaveView::drawReadout(QPainter &p, const Grid &g)
     lines << QStringLiteral("t %1").arg(fmt::seconds(t));
     const double cy = g.y + g.h / 2.0;
     const double divs = (cy - m_mouse.y()) / (g.h / 8.0);
-    for (int c = 0; c < 2; ++c) {
+    QList<QColor> colors{QColor(0xe2, 0xe8, 0xf0)};
+    for (int d = 0; d < 2; ++d) {
+        const int c = theme::physicalChannel(d);
         if (!m_have || !m_frame.ch[c].valid)
             continue;
         const double vdiv = chanVdiv(c);
-        if (vdiv > 0.0)
-            lines << QStringLiteral("CH%1 %2").arg(c + 1).arg(fmt::volts(divs * vdiv - chanOffs(c)));
+        if (vdiv > 0.0) {
+            lines << QStringLiteral("%1 %2").arg(theme::channelName(c), fmt::volts(divs * vdiv - chanOffs(c)));
+            colors << theme::channelColor(c);
+        }
     }
     QFont f = p.font();
     f.setPixelSize(11);
@@ -1800,9 +1803,7 @@ void WaveView::drawReadout(QPainter &p, const Grid &g)
     p.setBrush(QColor(0x0d, 0x17, 0x26, 230));
     p.drawRoundedRect(box, 4, 4);
     for (int i = 0; i < lines.size(); ++i) {
-        p.setPen(i == 0 ? QColor(0xe2, 0xe8, 0xf0)
-                 : lines.at(i).startsWith(QLatin1String("CH1")) ? QColor(0xfa, 0xcc, 0x15)
-                                                                 : QColor(0x38, 0xbd, 0xf8));
+        p.setPen(colors.value(i, colors.first()));
         p.drawText(QPointF(box.x() + 6, box.y() + 4 + fm.ascent() + i * lh), lines.at(i));
     }
 }

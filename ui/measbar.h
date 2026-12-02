@@ -28,6 +28,7 @@ public slots:
     void setOnline(bool on);
     // Hardware counter (MEAS:FCNT?, trigger channel) at the right end.
     void setCounter(bool known, double hz, int quality, int channel);
+    void relabel(); // theme::setChannelsSwapped: names, colors and order
     // The readouts shown for channel 0/1 (MCP): false with the reason when it shows none.
     bool shown(int ch, meas::Result &out, QString *why) const;
 

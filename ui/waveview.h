@@ -91,6 +91,7 @@ public:
     // their values for the bottom-row readout.
     void setCursorMode(int mode);
     void setCursorChannel(int ch);
+    void channelsRelabeled() { m_liveDirty = true; update(); } // theme::setChannelsSwapped
     int cursorMode() const { return m_curMode; }
 
 signals:

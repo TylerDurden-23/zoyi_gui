@@ -1,4 +1,5 @@
 #include "measbar.h"
+#include "theme.h"
 
 #include "core/framepump.h"
 
@@ -12,7 +13,6 @@
 
 namespace {
 
-const char *const kChColor[2] = {"#facc15", "#38bdf8"};
 
 // Every raw point of the meter's 10-division screen, as signed ADC codes.
 // Empty when the frame cannot give it (decimated, roll, missing points).
@@ -83,6 +83,12 @@ void MeasBar::setOnline(bool on)
     setCounter(false, 0.0, -1, 1);
 }
 
+void MeasBar::relabel()
+{
+    rebuild();
+    paintValues();
+}
+
 void MeasBar::rebuild()
 {
     while (QLayoutItem *it = m_line->takeAt(0)) {
@@ -92,17 +98,18 @@ void MeasBar::rebuild()
     auto *title = new QLabel(tr("MEAS"), this);
     title->setProperty("cls", QStringLiteral("cardTitle"));
     m_line->addWidget(title);
-    for (int c = 0; c < 2; ++c) {
+    for (int d = 0; d < 2; ++d) {
+        const int c = theme::physicalChannel(d); // the meter's screen order
         m_items[c].clear();
-        if (c == 1) {
+        if (d == 1) {
             auto *sep = new QFrame(this);
             sep->setObjectName(QStringLiteral("measSep"));
             sep->setFixedWidth(1);
             m_line->addWidget(sep);
         }
-        auto *ch = new QLabel(QStringLiteral("CH%1").arg(c + 1), this);
+        auto *ch = new QLabel(theme::channelName(c), this);
         ch->setProperty("cls", QStringLiteral("measCh"));
-        ch->setStyleSheet(QStringLiteral("color:%1").arg(QLatin1String(kChColor[c])));
+        ch->setStyleSheet(QStringLiteral("color:%1").arg(theme::channelColor(c).name()));
         m_line->addWidget(ch);
         for (meas::Kind k : m_sel[c]) {
             auto *item = new QLabel(this);
@@ -117,7 +124,7 @@ void MeasBar::rebuild()
         }
         auto *add = new QPushButton(QStringLiteral("+"), this);
         add->setProperty("cls", QStringLiteral("measAdd"));
-        add->setToolTip(tr("Add a measurement to CH%1").arg(c + 1));
+        add->setToolTip(tr("Add a measurement to %1").arg(theme::channelName(c)));
         connect(add, &QPushButton::clicked, this, [this, c, add] { addMenu(c, add); });
         m_line->addWidget(add);
     }
@@ -161,7 +168,7 @@ void MeasBar::setCounter(bool known, double hz, int quality, int channel)
                                          : QStringLiteral("#fbbf24");
     m_counterText = QStringLiteral("<span style=\"color:#94a3b8;font-size:11px\">FC%1</span>"
                                    "&nbsp;%2 <span style=\"color:%3;font-size:10px\">%4</span>")
-                        .arg(channel)
+                        .arg(theme::channelNumber(channel - 1))
                         .arg(val.toHtmlEscaped(), color, q);
     if (m_counter)
         m_counter->setText(m_counterText);

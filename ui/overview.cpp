@@ -16,7 +16,6 @@ namespace {
 constexpr int kLeft = 40, kRight = 18;
 // (E) Trace area: below the label row, 8 plot divisions tall.
 constexpr double kTop = 12.0, kBot = 4.0;
-const QColor kChColor[2] = {QColor(0xfa, 0xcc, 0x15), QColor(0x38, 0xbd, 0xf8)};
 
 QString fmtTime(double s)
 {
@@ -68,6 +67,8 @@ void OverviewStrip::poll()
 
 bool OverviewStrip::VMap::operator==(const VMap &o) const
 {
+    if (swapped != o.swapped)
+        return false;
     for (int c = 0; c < 2; ++c) {
         if (ok[c] != o.ok[c] || (ok[c] && (vdiv[c] != o.vdiv[c] || offs[c] != o.offs[c])))
             return false;
@@ -78,6 +79,7 @@ bool OverviewStrip::VMap::operator==(const VMap &o) const
 OverviewStrip::VMap OverviewStrip::currentMap() const
 {
     VMap m;
+    m.swapped = theme::channelsSwapped();
     for (int c = 0; c < 2; ++c)
         m.ok[c] = m_view->channelMap(c, m.vdiv[c], m.offs[c]);
     return m;
@@ -158,13 +160,13 @@ void OverviewStrip::buildEnvelope()
         for (int i = cols; i >= 0; --i)
             band.lineTo(gx + i, lo[i]);
         band.closeSubpath();
-        QColor glow = kChColor[c];
+        QColor glow = theme::channelColor(c);
         glow.setAlpha(41);
         e.strokePath(band, QPen(glow, 4.0));
-        QColor fill = kChColor[c];
+        QColor fill = theme::channelColor(c);
         fill.setAlpha(77);
         e.fillPath(band, fill);
-        e.strokePath(band, QPen(kChColor[c], 1.4));
+        e.strokePath(band, QPen(theme::channelColor(c), 1.4));
     }
 }
 
@@ -290,11 +292,11 @@ void OverviewStrip::paintRoll(QPainter &p, const WaveView::RollHist &h, double r
                     edges.append(QLineF(x, yl, x2, map(lo[j + 1]) + flat));
                 }
             }
-            QColor fill = kChColor[c];
+            QColor fill = theme::channelColor(c);
             fill.setAlpha(77);
             e.setPen(QPen(fill, qMax(1.0, dx)));
             e.drawLines(cols);
-            e.setPen(QPen(kChColor[c], 1.0));
+            e.setPen(QPen(theme::channelColor(c), 1.0));
             e.drawLines(edges);
         }
     }

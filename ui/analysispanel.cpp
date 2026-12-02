@@ -1,4 +1,5 @@
 #include "analysispanel.h"
+#include "theme.h"
 
 #include <QCheckBox>
 #include <QHBoxLayout>
@@ -19,7 +20,6 @@ namespace {
 
 const QColor kBg(0x0b, 0x11, 0x20), kGrid(0x1e, 0x29, 0x3b), kAxis(0x3b, 0x50, 0x6e),
     kText(0x94, 0xa3, 0xb8), kLabel(0xe2, 0xe8, 0xf0), kMarker(0xfb, 0x92, 0x3c);
-const QColor kCh[2] = {QColor(0xfa, 0xcc, 0x15), QColor(0x38, 0xbd, 0xf8)};
 const QColor kPhase(0xa7, 0x8b, 0xfa);
 
 // 1, 2, 5 steps: "12.5k", "3M".
@@ -459,7 +459,7 @@ void AnalysisPanel::showSpectrum(const QByteArray &raw)
     }
     const int ch = h[1].endsWith(QLatin1Char('2')) ? 1 : 0;
     AnalysisPlot::Trace t;
-    t.color = kCh[ch];
+    t.color = theme::channelColor(ch);
     t.unit = vpc > 0 ? QStringLiteral("dBV") : QStringLiteral("dB codes");
     t.x.reserve(bins);
     t.y.reserve(bins);
@@ -482,7 +482,7 @@ void AnalysisPanel::showSpectrum(const QByteArray &raw)
     const double peakHz = h[4].toDouble();
     m_fft->setMarker(peak ? peakHz : qQNaN(), peak ? QStringLiteral("Pk %1Hz").arg(siText(peakHz)) : QString());
     m_fftInfo->setText(tr("<b>%1</b> &nbsp; %2 &nbsp; %3 bins of %4Hz &nbsp; Pk %5 &nbsp; avg %6")
-                           .arg(h[1].toHtmlEscaped(), h[6].toHtmlEscaped(), QString::number(bins), siText(binHz),
+                           .arg(theme::channelName(ch), h[6].toHtmlEscaped(), QString::number(bins), siText(binHz),
                                 peak ? siText(peakHz) + QStringLiteral("Hz") : QStringLiteral("--"), h[7].toHtmlEscaped()));
 }
 
@@ -499,7 +499,7 @@ void AnalysisPanel::showBode(const QByteArray &raw)
     // 16 bytes a point: f Hz, gain dB, phase deg (float32), flags (uint32).
     constexpr quint32 Invalid = 0x3f7, WeakCh2 = 8;
     AnalysisPlot::Trace gain, phase;
-    gain.color = kCh[1];
+    gain.color = theme::channelColor(1);
     gain.unit = QStringLiteral("dB");
     phase.color = kPhase;
     phase.unit = QStringLiteral("deg");
