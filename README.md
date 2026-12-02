@@ -157,6 +157,10 @@ OpenOSC files instead, without the meter attached:
 
 All three are free and run on Windows.
 
+On a phone or tablet, neilthomas147's [experimental Android port](https://github.com/neilthomas147/zoyi_gui/tree/android/android)
+of zoyi_gui shows the live scope over USB-C (tested on a ZT703S). Its bugs go to
+[its own issues](https://github.com/neilthomas147/zoyi_gui/issues).
+
 ## Building
 
 The app is plain C++17 and Qt 6 (Widgets and SerialPort), built with make.
