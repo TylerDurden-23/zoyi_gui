@@ -1,4 +1,5 @@
 #include "analysispanel.h"
+#include "wheelguard.h"
 #include "theme.h"
 
 #include <QCheckBox>
@@ -329,6 +330,7 @@ AnalysisPanel::AnalysisPanel(QWidget *parent)
     cl->setColumnStretch(3, 1);
     static const char *const kNames[kSetupRows] = {"START", "STOP", "DENSITY", "SETTLE", "AVERAGES", "DRIVE"};
     const QString labels[kSetupRows] = {tr("Start"), tr("Stop"), tr("Points/dec"), tr("Settle"), tr("Averages"), tr("Drive")};
+    auto *wheel = new WheelGuard(this);
     for (int i = 0; i < kSetupRows; ++i) {
         auto *l = new QLabel(labels[i], m_ctl);
         m_setup[i] = new QComboBox(m_ctl);
@@ -337,7 +339,10 @@ AnalysisPanel::AnalysisPanel(QWidget *parent)
         const int col = (i % 2) * 2;
         cl->addWidget(l, 1 + i / 2, col);
         cl->addWidget(m_setup[i], 1 + i / 2, col + 1);
+        wheel->guard(m_setup[i]);
         connect(m_setup[i], qOverload<int>(&QComboBox::activated), this, [this, i](int index) {
+            if (!m_active || !m_control)
+                return;
             emit wantSet(QStringLiteral("BODE:CONT %1,%2").arg(QLatin1String(kNames[i])).arg(index));
             loadSetup(); // a drive changes the frequencies on offer
         });
@@ -487,10 +492,9 @@ void AnalysisPanel::loadSetup()
 {
     static const char *const kNames[kSetupRows] = {"START", "STOP", "DENSITY", "SETTLE", "AVERAGES", "DRIVE"};
     for (int i = 0; i < kSetupRows; ++i) {
-        m_options[i].clear();
         emit wantRequest(kSetupFirst + i, QStringLiteral("BODE:CONT:OPT? %1").arg(QLatin1String(kNames[i])), false,
                          QStringLiteral("an:bopt:%1").arg(i));
-        emit wantRequest(kSetupFirst + 10 + i, QStringLiteral("BODE:CONT? %1").arg(QLatin1String(kNames[i])), false,
+        emit wantRequest(kSetupFirst + 12 + i, QStringLiteral("BODE:CONT? %1").arg(QLatin1String(kNames[i])), false,
                          QStringLiteral("an:bval:%1").arg(i));
     }
 }
@@ -498,8 +502,9 @@ void AnalysisPanel::loadSetup()
 void AnalysisPanel::setupReply(int tag, const QString &text)
 {
     static const char *const kNames[kSetupRows] = {"START", "STOP", "DENSITY", "SETTLE", "AVERAGES", "DRIVE"};
-    const int row = (tag - kSetupFirst) % 10;
-    if (row >= kSetupRows)
+    const int off = tag - kSetupFirst;
+    const int row = off % kSetupRows;
+    if (off >= 3 * kSetupRows)
         return;
     auto *box = m_setup[row];
     const QString t = text.trimmed();
@@ -509,15 +514,21 @@ void AnalysisPanel::setupReply(int tag, const QString &text)
                                 "with a channel off or in interleave: see its screen)."));
         return;
     }
-    if (tag - kSetupFirst < 10) { // "total,count,\"name\",..." from a start: the rest asked for until all are in
+    if (off < 2 * kSetupRows) { // "total,count,\"name\",...": a first page starts the list, a later one only where it ends
+        if (off < kSetupRows)
+            m_options[row].clear();
+        else if (m_options[row].size() != m_pageAt[row])
+            return; // an overlapping load's page
         const int comma = t.indexOf(QLatin1Char(','));
         const int total = t.left(comma).toInt();
         static const QRegularExpression kQuoted(QStringLiteral("\"([^\"]*)\""));
         for (auto it = kQuoted.globalMatch(t); it.hasNext();)
             m_options[row] << it.next().captured(1);
         if (m_options[row].size() < total && t.count(QLatin1Char('"')) >= 2) {
-            emit wantRequest(tag, QStringLiteral("BODE:CONT:OPT? %1,%2").arg(QLatin1String(kNames[row])).arg(m_options[row].size()),
-                             false, QStringLiteral("an:bopt:%1").arg(row));
+            m_pageAt[row] = m_options[row].size();
+            emit wantRequest(kSetupFirst + kSetupRows + row,
+                             QStringLiteral("BODE:CONT:OPT? %1,%2").arg(QLatin1String(kNames[row])).arg(m_pageAt[row]),
+                             false, QStringLiteral("an:bnext:%1").arg(row));
             return;
         }
         const QSignalBlocker block(box);

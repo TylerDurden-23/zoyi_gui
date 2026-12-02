@@ -1,4 +1,5 @@
 #include "menupanel.h"
+#include "wheelguard.h"
 
 #include <QComboBox>
 #include <QFormLayout>
@@ -14,7 +15,7 @@
 
 namespace {
 
-constexpr int kBusyMs = 3000; // a read lost to a timeout or resync frees its tag after this
+constexpr int kBusyMs = 10000; // a read lost to a timeout or resync frees its tag after this
 
 QStringList numbered(const QString &prefix, int count)
 {
@@ -100,6 +101,7 @@ MenuPanel::MenuPanel(QWidget *parent)
     m_scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     lay->addWidget(m_scroll, 1);
 
+    m_wheel = new WheelGuard(this);
     m_again = new QTimer(this);
     m_again->setSingleShot(true);
     m_again->setInterval(300);
@@ -273,15 +275,12 @@ void MenuPanel::readReply(int row, const QString &t)
         r.kind = Kind::Info;
         r.options = QStringList(t.mid(1, t.size() - 2));
     } else if (t.contains(QLatin1Char(','))) {
-        const int v = t.left(t.indexOf(QLatin1Char(','))).toInt();
         const bool known = r.kind == Kind::Choice && !r.options.isEmpty();
         r.kind = Kind::Choice;
-        r.value = v;
-        if (!known) { // its choices first, then shown
-            r.options.clear();
-            m_queue.push_back({row, true, 0});
-            return;
-        }
+        r.value = t.left(t.indexOf(QLatin1Char(','))).toInt();
+        m_queue.push_back({row, true, 0}); // names can change at the same count (SCALE with PROBE)
+        if (!known)
+            return; // shown once its choices are in
     } else {
         r.kind = Kind::Number;
         r.value = t.toInt();
@@ -299,16 +298,21 @@ void MenuPanel::optionsReply(int row, int start, const QString &t)
         return;
     }
     if (start == 0)
-        r.options.clear();
+        r.fresh.clear();
+    else if (start != r.fresh.size())
+        return; // an overlapping read's page
     const int total = t.left(t.indexOf(QLatin1Char(','))).toInt();
     static const QRegularExpression kQuoted(QStringLiteral("\"([^\"]*)\""));
     int got = 0;
     for (auto it = kQuoted.globalMatch(t); it.hasNext(); ++got)
-        r.options << it.next().captured(1);
-    if (got && r.options.size() < total) {
-        m_queue.push_front({row, true, int(r.options.size())});
+        r.fresh << it.next().captured(1);
+    if (got && r.fresh.size() < total) {
+        m_queue.push_front({row, true, int(r.fresh.size())});
         return;
     }
+    if (r.fresh.size() < total)
+        return; // incomplete: the old list stays
+    r.options = r.fresh;
     showRow(row);
 }
 
@@ -321,8 +325,12 @@ void MenuPanel::showRow(int row)
     switch (r.kind) {
     case Kind::Choice: {
         auto *box = qobject_cast<QComboBox *>(old);
-        if (!box || box->count() != r.options.size()) {
+        bool same = box && box->count() == r.options.size();
+        for (int i = 0; same && i < r.options.size(); ++i)
+            same = box->itemText(i) == r.options[i];
+        if (!same) {
             box = new QComboBox(m_form);
+            m_wheel->guard(box);
             box->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
             box->setMinimumContentsLength(8);
             box->addItems(r.options);
@@ -339,12 +347,14 @@ void MenuPanel::showRow(int row)
         auto *spin = qobject_cast<QSpinBox *>(old);
         if (!spin) {
             spin = new QSpinBox(m_form);
+            m_wheel->guard(spin);
             spin->setRange(-1000000000, 1000000000);
             spin->setKeyboardTracking(false);
             connect(spin, qOverload<int>(&QSpinBox::valueChanged), this, [this, row](int v) { change(row, QString::number(v)); });
         }
         const QSignalBlocker b(spin);
-        spin->setValue(r.value);
+        if (!spin->hasFocus()) // not over what the user is typing
+            spin->setValue(r.value);
         editor = spin;
         break;
     }

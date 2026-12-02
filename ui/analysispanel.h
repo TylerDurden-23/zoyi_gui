@@ -58,7 +58,7 @@ public:
     static constexpr int kTagFirst = 100; // a range per request kind, cycled: replies to
     static constexpr int kTagLast = 199;  // an earlier copy are told apart and dropped
 
-    static constexpr int kSetupFirst = 210; // Bode setup: BODE:CONT:OPT? 210+row, BODE:CONT? 220+row
+    static constexpr int kSetupFirst = 210; // Bode setup: OPT? first page 210+row, later pages 216+row, CONT? 222+row
     static constexpr int kSetupLast = 229;
 
     void setAvailable(bool spec, bool bode, bool control = false); // from SYST:CAP?
@@ -110,6 +110,7 @@ private:
     QPushButton *m_open = nullptr, *m_run = nullptr, *m_stop = nullptr, *m_close = nullptr;
     QComboBox *m_setup[kSetupRows] = {};
     QStringList m_options[kSetupRows];
+    int m_pageAt[kSetupRows] = {}; // the later page asked for starts here
     int m_values[kSetupRows] = {-1, -1, -1, -1, -1, -1}; // applied once its options are in
     QLabel *m_setupInfo = nullptr;
 };

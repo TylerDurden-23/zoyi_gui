@@ -45,6 +45,7 @@ private:
         QString name;
         Kind kind = Kind::Unknown;
         QStringList options;
+        QStringList fresh; // options being re-read (shown once complete)
         int value = -1;
         QWidget *editor = nullptr;
         QLabel *label = nullptr;
@@ -74,4 +75,5 @@ private:
     QWidget *m_form = nullptr;
     QFormLayout *m_layout = nullptr;
     QTimer *m_again = nullptr; // a re-read shortly after a change (rows may come and go)
+    class WheelGuard *m_wheel = nullptr;
 };
