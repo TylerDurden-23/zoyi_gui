@@ -772,12 +772,13 @@ HorizBar::HorizBar(QWidget *parent)
     auto *l1 = new QLabel(tr("HORIZONTAL"), this);
     l1->setProperty("cls", QStringLiteral("barLabel"));
     h->addWidget(l1);
-    m_btn[0] = arrow(kLeft, tr("Slower timebase (zoom out horizontally)"), this);
+    // As the meter's Left/Right: left faster, right slower.
+    m_btn[0] = arrow(kLeft, tr("Faster timebase (zoom in horizontally)"), this);
     m_tb = value(this);
     m_tb->setMinimumWidth(110);
-    m_btn[1] = arrow(kRight, tr("Faster timebase (zoom in horizontally)"), this);
-    connect(m_btn[0], &QPushButton::clicked, this, [this] { emit timebaseStep(+1); });
-    connect(m_btn[1], &QPushButton::clicked, this, [this] { emit timebaseStep(-1); });
+    m_btn[1] = arrow(kRight, tr("Slower timebase (zoom out horizontally)"), this);
+    connect(m_btn[0], &QPushButton::clicked, this, [this] { emit timebaseStep(-1); });
+    connect(m_btn[1], &QPushButton::clicked, this, [this] { emit timebaseStep(+1); });
     h->addWidget(m_btn[0]);
     h->addWidget(m_tb);
     h->addWidget(m_btn[1]);
