@@ -341,8 +341,12 @@ AnalysisPanel::AnalysisPanel(QWidget *parent)
         cl->addWidget(m_setup[i], 1 + i / 2, col + 1);
         wheel->guard(m_setup[i]);
         connect(m_setup[i], qOverload<int>(&QComboBox::activated), this, [this, i](int index) {
-            if (!m_active || !m_control)
+            if (!m_active || !m_control) { // not sent: the meter's value again
+                const QSignalBlocker b(m_setup[i]);
+                if (m_values[i] >= 0 && m_values[i] < m_setup[i]->count())
+                    m_setup[i]->setCurrentIndex(m_values[i]);
                 return;
+            }
             emit wantSet(QStringLiteral("BODE:CONT %1,%2").arg(QLatin1String(kNames[i])).arg(index));
             loadSetup(); // a drive changes the frequencies on offer
         });
@@ -412,6 +416,8 @@ void AnalysisPanel::reset()
     for (auto &r : m_req)
         r.tag = -1;
     m_known = false;
+    for (auto &p : m_pageAt)
+        p.clear();
     m_bodeHave.clear();
     m_bodeGen.clear();
     m_bodeBad = 0;
@@ -517,7 +523,7 @@ void AnalysisPanel::setupReply(int tag, const QString &text)
     if (off < 2 * kSetupRows) { // "total,count,\"name\",...": a first page starts the list, a later one only where it ends
         if (off < kSetupRows)
             m_options[row].clear();
-        else if (m_options[row].size() != m_pageAt[row])
+        else if (m_pageAt[row].isEmpty() || m_pageAt[row].takeFirst() != m_options[row].size())
             return; // an overlapping load's page
         const int comma = t.indexOf(QLatin1Char(','));
         const int total = t.left(comma).toInt();
@@ -525,10 +531,11 @@ void AnalysisPanel::setupReply(int tag, const QString &text)
         for (auto it = kQuoted.globalMatch(t); it.hasNext();)
             m_options[row] << it.next().captured(1);
         if (m_options[row].size() < total && t.count(QLatin1Char('"')) >= 2) {
-            m_pageAt[row] = m_options[row].size();
+            const int start = m_options[row].size();
+            m_pageAt[row].push_back(start);
             emit wantRequest(kSetupFirst + kSetupRows + row,
-                             QStringLiteral("BODE:CONT:OPT? %1,%2").arg(QLatin1String(kNames[row])).arg(m_pageAt[row]),
-                             false, QStringLiteral("an:bnext:%1").arg(row));
+                             QStringLiteral("BODE:CONT:OPT? %1,%2").arg(QLatin1String(kNames[row])).arg(start),
+                             false, QStringLiteral("an:bnext:%1").arg(++m_pageSeq));
             return;
         }
         const QSignalBlocker block(box);

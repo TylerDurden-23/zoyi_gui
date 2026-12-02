@@ -110,7 +110,8 @@ private:
     QPushButton *m_open = nullptr, *m_run = nullptr, *m_stop = nullptr, *m_close = nullptr;
     QComboBox *m_setup[kSetupRows] = {};
     QStringList m_options[kSetupRows];
-    int m_pageAt[kSetupRows] = {}; // the later page asked for starts here
+    QVector<int> m_pageAt[kSetupRows]; // later pages in flight, by start (replies come in order)
+    unsigned m_pageSeq = 0;           // unique keys: no page request is dropped, so the order holds
     int m_values[kSetupRows] = {-1, -1, -1, -1, -1, -1}; // applied once its options are in
     QLabel *m_setupInfo = nullptr;
 };

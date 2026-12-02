@@ -353,7 +353,7 @@ void MenuPanel::showRow(int row)
             connect(spin, qOverload<int>(&QSpinBox::valueChanged), this, [this, row](int v) { change(row, QString::number(v)); });
         }
         const QSignalBlocker b(spin);
-        if (!spin->hasFocus()) // not over what the user is typing
+        if (!spin->hasFocus() || spin->cleanText() == QString::number(spin->value())) // not over uncommitted typing
             spin->setValue(r.value);
         editor = spin;
         break;
