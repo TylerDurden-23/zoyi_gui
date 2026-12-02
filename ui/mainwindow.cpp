@@ -8,6 +8,7 @@
 #include "dmmpanel.h"
 #include "genpanel.h"
 #include "analysispanel.h"
+#include "menupanel.h"
 #include "calwizard.h"
 #include "measbar.h"
 #include "overview.h"
@@ -142,6 +143,10 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, int mcpPort, QWidg
         m_analysisAct->setCheckable(true);
         m_analysisAct->setEnabled(false);
         m_analysisAct->setToolTip(tr("Spectrum and Bode sweep from the meter (OpenOSC with SYST:CAP?)"));
+        m_menusAct = menu->addAction(tr("Meter menus"));
+        m_menusAct->setCheckable(true);
+        m_menusAct->setEnabled(false);
+        m_menusAct->setToolTip(tr("The meter's own menus (Display, channels, DMM, layouts, colors) row by row"));
         menu->addSeparator();
         m_autoReAct = menu->addAction(tr("Auto-reconnect"));
         m_autoReAct->setCheckable(true);
@@ -282,6 +287,22 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, int mcpPort, QWidg
     connect(m_analysis, &AnalysisPanel::wantRequest, this, &MainWindow::wantLatestRequest);
     connect(m_analysis, &AnalysisPanel::wantSet, this, &MainWindow::wantSet);
     connect(m_analysisAct, &QAction::toggled, m_analysisDock, &QDockWidget::setVisible);
+    m_menus = new MenuPanel(this);
+    m_menusDock = new QDockWidget(tr("Meter menus"), this);
+    m_menusDock->setObjectName(QStringLiteral("menusDock"));
+    m_menusDock->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
+    m_menusDock->setWidget(m_menus);
+    addDockWidget(Qt::RightDockWidgetArea, m_menusDock);
+    m_menusDock->hide();
+    connect(m_menus, &MenuPanel::wantRequest, this, &MainWindow::wantLatestRequest);
+    connect(m_menus, &MenuPanel::wantSet, this, &MainWindow::wantSet);
+    connect(m_menusAct, &QAction::toggled, m_menusDock, &QDockWidget::setVisible);
+    connect(m_menusDock, &QDockWidget::visibilityChanged, this, [this](bool shown) {
+        m_menusShown = shown;
+        const QSignalBlocker b(m_menusAct);
+        m_menusAct->setChecked(m_menusDock->isVisible());
+        updateMenus();
+    });
     connect(m_analysisDock, &QDockWidget::visibilityChanged, this, [this](bool shown) {
         m_analysisShown = shown;
         const QSignalBlocker b(m_analysisAct);
@@ -912,6 +933,8 @@ void MainWindow::onClosed()
     updateModeTip();
     m_analysis->reset();
     m_analysisAct->setEnabled(false);
+    m_menus->reset();
+    m_menusAct->setEnabled(false);
     m_capsShown.clear();
     if (!m_userClose && m_autoReAct->isChecked())
         m_reTimer->start();
@@ -1107,6 +1130,8 @@ void MainWindow::onPumpReply(int tag, const QString &text, const QByteArray &raw
     } else if ((tag >= AnalysisPanel::kTagFirst && tag <= AnalysisPanel::kTagLast)
                || (tag >= AnalysisPanel::kSetupFirst && tag <= AnalysisPanel::kSetupLast)) {
         m_analysis->onReply(tag, text, raw);
+    } else if (tag >= MenuPanel::kTagFirst && tag <= MenuPanel::kTagLast) {
+        m_menus->onReply(tag, text);
     } else if (tag >= CalWizard::kTagFirst && tag <= CalWizard::kTagLast) {
         m_cal->onReply(tag, text, raw);
     } else if (tag >= 60 && tag < 60 + m_infoVals.size()) {
@@ -1123,6 +1148,10 @@ void MainWindow::onPumpReply(int tag, const QString &text, const QByteArray &raw
 void MainWindow::onCaps(const DeviceCaps &caps)
 {
     m_analysis->setAvailable(caps.spec, caps.bode, caps.bodeCtl);
+    const auto has = [&caps](const char *kind) { return caps.data.contains(QLatin1String(kind)); };
+    m_menus->setAvailable(has("CONT"), has("MENU"), has("LOOKS"));
+    m_menusAct->setEnabled(has("CONT"));
+    updateMenus();
     m_analysisAct->setEnabled(caps.spec || caps.bode);
     if (caps.cap)
         m_capsModel = caps.model;
@@ -1147,6 +1176,12 @@ void MainWindow::updateAnalysis()
         return;
     m_analysis->setActive(m_online && m_meterMode == QLatin1String("SCOP") && m_analysisShown
                           && m_analysisAct->isEnabled());
+}
+
+void MainWindow::updateMenus()
+{
+    if (m_menus)
+        m_menus->setActive(m_online && m_menusShown && m_menusAct->isEnabled());
 }
 
 void MainWindow::setMeterMode(const QString &mode)
@@ -1177,6 +1212,8 @@ void MainWindow::setMeterMode(const QString &mode)
     m_gen->setActive(mode == QLatin1String("GEN"));
     m_stack->setCurrentIndex(scope ? 0 : mode == QLatin1String("DMM") ? 1 : 2);
     updateAnalysis();
+    if (m_menus)
+        m_menus->refresh(); // rows come and go with the mode
     if (scope) {
         emit wantPumpStart();
     } else {

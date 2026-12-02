@@ -130,6 +130,11 @@ private:
     class QDockWidget *m_analysisDock = nullptr;
     class QAction *m_analysisAct = nullptr;
     bool m_analysisShown = false; // its dock on screen (not tabbed away)
+    class MenuPanel *m_menus = nullptr; // the meter's menus over SCPI (right dock)
+    class QDockWidget *m_menusDock = nullptr;
+    class QAction *m_menusAct = nullptr;
+    bool m_menusShown = false;
+    void updateMenus();
     QString m_capsShown;          // model + firmware announced this link
     void updateAnalysis(); // poll only online, in scope mode, dock shown
     QComboBox *m_mode = nullptr;
