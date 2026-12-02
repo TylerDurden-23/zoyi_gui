@@ -140,7 +140,7 @@ needs Auto-reconnect on.
 
 ## Other apps worth a look
 
-zoyi_gui talks to a live meter. Nikonist has written three apps that work with
+zoyi_gui talks to a live meter. Nikonist has written five apps that work with
 OpenOSC files instead, without the meter attached:
 
 - [OpenOSC RAW Viewer](https://github.com/Nikonist/OpenOSC_RAW_Viewer): opens
@@ -154,8 +154,15 @@ OpenOSC files instead, without the meter attached:
   design your own colours and layout for the meter's screens, with a live
   preview of the scope, DMM and generator, and save them as the `theme.json`
   the firmware reads.
+- [OpenOSC Theme Studio](https://github.com/Nikonist/OpenOSC-Theme-Studio):
+  the 34 themes of the OpenOSC Theme Pack to apply with one click, fine-tuned
+  with the same live preview, exported as `theme.json`.
+- [OpenOSC Image Converter](https://github.com/Nikonist/OpenOSC-Image-Converter):
+  turns any picture (a resistor colour code, a pinout, a formula sheet) into a
+  320x240 PNG the meter's screenshot viewer opens, to keep reminders on the
+  meter.
 
-All three are free and run on Windows.
+All five are free and run on Windows.
 
 On a phone or tablet, neilthomas147's [experimental Android port](https://github.com/neilthomas147/zoyi_gui/tree/android/android)
 of zoyi_gui shows the live scope over USB-C (tested on a ZT703S). Its bugs go to
