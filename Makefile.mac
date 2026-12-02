@@ -82,12 +82,20 @@ $(BUILD)/moc_%.o: $(BUILD)/moc_%.cpp
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
 
-# ZoyiGUI.app: Contents/MacOS/zoyi_gui + Info.plist, then macdeployqt copies the
-# Qt frameworks and the cocoa platform plugin in and fixes the load paths.
+# ZoyiGUI.app: Contents/MacOS/zoyi_gui + Info.plist + the app icon, then
+# macdeployqt copies the Qt frameworks and the cocoa platform plugin in and
+# fixes the load paths.
+#
+# The Finder/Dock icon comes from the bundle only, never from the window icon:
+# CFBundleIconFile in the plist names this .icns, which has to be in Resources.
+# packaging/zoyi_gui.icns is checked in (generated once from packaging/
+# zoyi_gui.svg via a 16..512pt iconset and iconutil -c icns), so building needs
+# no SVG rasterizer.
 app: $(TARGET) Info.plist.in
 	rm -rf $(APP)
 	mkdir -p $(APP)/Contents/MacOS $(APP)/Contents/Resources
 	cp $(TARGET) $(APP)/Contents/MacOS/zoyi_gui
+	cp packaging/zoyi_gui.icns $(APP)/Contents/Resources/zoyi_gui.icns
 	sed 's/@MACOS_MIN@/$(MACOS_MIN)/' Info.plist.in > $(APP)/Contents/Info.plist
 	$(MACDEPLOY) $(APP)
 	codesign --force --deep --sign - $(APP)
