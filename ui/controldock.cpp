@@ -1,12 +1,14 @@
 #include "controldock.h"
 
 #include <QButtonGroup>
+#include <QComboBox>
 #include <QEvent>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMouseEvent>
 #include <QPushButton>
+#include <QSignalBlocker>
 #include <QStyle>
 #include <QVBoxLayout>
 
@@ -384,9 +386,15 @@ QWidget *ControlDock::buildTrigCard()
     name->setProperty("cls", QStringLiteral("cardTitle"));
     h->addWidget(name);
     h->addStretch(1);
-    auto *edge = new QLabel(tr("Edge"), card);
-    edge->setProperty("cls", QStringLiteral("dim"));
-    h->addWidget(edge);
+    k.type = new QComboBox(card);
+    k.type->setProperty("cls", QStringLiteral("field"));
+    k.type->addItems({tr("Edge"), tr("Pulse"), tr("Runt"), tr("Slope"), tr("Video")});
+    k.type->setFocusPolicy(Qt::NoFocus);
+    k.type->setToolTip(tr("Trigger type (TRIG:MODE). Pulse, Runt, Slope and Video use the "
+                          "limits set on the meter (Trigger menu)"));
+    connect(k.type, QOverload<int>::of(&QComboBox::activated), this,
+            [this](int i) { emit triggerValue(DeviceState::TMode, i); });
+    h->addWidget(k.type);
     v->addLayout(h);
 
     // One segmented row: label + buttons in an exclusive group.
@@ -587,6 +595,10 @@ void ControlDock::refreshTrig()
     for (int i = 0; i < 3; ++i)
         setSegChecked(k.swe[i], sweKnown && t.sweep == i);
     const bool nrKnown = t.known & (1 << DeviceState::TNrej);
+    {
+        const QSignalBlocker block(k.type);
+        k.type->setCurrentIndex(t.known & (1 << DeviceState::TMode) ? t.mode : -1);
+    }
     setSegChecked(k.nrejOff, nrKnown && !t.nrej);
     setSegChecked(k.nrejOn, nrKnown && t.nrej);
 
@@ -625,6 +637,8 @@ void ControlDock::setOnline(bool online)
         if (b != m_toggleBtn && b != m_curTime && b != m_curLevel && b != m_curCh)
             b->setEnabled(online);
     }
+    for (QComboBox *b : findChildren<QComboBox *>())
+        b->setEnabled(online);
     if (!online) {
         m_hold.stop();
         m_havePending = false;

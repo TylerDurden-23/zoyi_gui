@@ -179,7 +179,8 @@ private:
     void readRoll(const QString &pre); // roll cycle: newest screen of the record
     void submitPoll(int idx, Step step, bool ahead, const QString &key = QString());
     bool applyPoll(int idx, const QString &answer); // true: the model changed
-    bool applyTrigPoll(int idx, const QString &answer); // indices 10-17
+    bool applyTrigPoll(int idx, const QString &answer); // indices 10-15
+    bool pollServed(int idx) const; // false: the firmware lacks that query
     void pollTick(); // one round-robin query, rate-limited (frame gaps / idle)
     qint64 cookie(Step s, int ch) const { return (qint64(m_gen) << 16) | (s << 8) | ch; }
     bool current(qint64 c) const { return (c >> 16) == qint64(m_gen); }
@@ -302,6 +303,7 @@ private:
     DeviceCaps m_caps;
     int m_capGot = 0;
     int m_pollIdx = 0;
+    bool m_noTrigMode = false; // TRIG:MODE? answered NAN: not polled again
     QElapsedTimer m_pollClock; // >= kPollGapMs between poll queries
     QElapsedTimer m_measClock; // >= 250 ms between WAV:MEAS? queries
     bool m_perfWarned = false; // core clock warning logged once per connect

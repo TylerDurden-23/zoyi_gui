@@ -136,12 +136,14 @@ void FramePump::start()
     m_caps = DeviceCaps{};
     m_capGot = 0;
     m_pollIdx = 0;
+    m_noTrigMode = false;
     m_perfWarned = false;
     m_alignHit = m_alignMiss = 0;
     m_pollClock.start();
     m_measClock.invalidate();
     for (int i = 0; i < DeviceState::kPollCount; ++i)
-        submitPoll(i, SPoll, false);
+        if (pollServed(i))
+            submitPoll(i, SPoll, false);
     static const char *const kCaps[] = {"WAV:POIN?", "SYST:STAL?", "SYST:BOOT?",
                                         "SYST:CAP?", "WAV:POIN:MODE?", "WAV:FRAM?",
                                         "WAV:ENV? 100", "WAV:MEAS?"};
@@ -1702,13 +1704,14 @@ const char *const kFieldCmd[DeviceState::FieldCount] = {"DISP", "SCAL", "OFFS", 
 } // namespace
 
 namespace {
-// Poll indices 10-17: trigger, then telemetry (DeviceState layout).
+// Poll indices 10-21: trigger, then telemetry (DeviceState layout).
 const char *const kTrigCmd[DeviceState::TrigFieldCount] = {
-    "TRIG:EDGE:SOUR", "TRIG:EDGE:SLOP", "TRIG:EDGE:LEV", "TRIG:SWE", "TRIG:EDGE:NREJ"};
+    "TRIG:EDGE:SOUR", "TRIG:EDGE:SLOP", "TRIG:EDGE:LEV", "TRIG:SWE", "TRIG:EDGE:NREJ", "TRIG:MODE"};
+const char *const kTrigModes[5] = {"EDGE", "PULS", "RUNT", "SLOP", "VID"};
 const char *const kTeleCmd[DeviceState::TeleFieldCount] = {
     "ACQ:SRAT", "ACQ:MDEP", "SYST:PERF", "ACQ:ROLL", "MEAS:FCNT", "MEAS:FCNT:QUAL"};
-// Gap between poll queries. 18 queries at 60 ms: a knob turn on the meter
-// shows within about 1.1 s,.
+// Gap between poll queries. 22 queries at 60 ms: a knob turn on the meter
+// shows within about 1.3 s.
 constexpr int kPollGapMs = 60;
 } // namespace
 
@@ -1734,6 +1737,8 @@ bool FramePump::applyPoll(int idx, const QString &answer)
     if (idx < 0 || idx >= DeviceState::kPollCount)
         return false;
     if (answer.startsWith(QLatin1String("NAN"))) {
+        if (idx == DeviceState::kTrigBase + DeviceState::TMode)
+            m_noTrigMode = true;
         // Clear counter/quality known bits on NAN so MeasBar reverts to "--".
         const int f = idx - DeviceState::kTeleBase;
         if (f == DeviceState::YFcnt || f == DeviceState::YFqual) {
@@ -1865,6 +1870,16 @@ bool FramePump::applyTrigPoll(int idx, const QString &answer)
             t.nrej = v;
             break;
         }
+        case DeviceState::TMode: {
+            int m = 0;
+            while (m < 5 && !answer.startsWith(QLatin1String(kTrigModes[m])))
+                ++m;
+            if (m == 5)
+                return false; // firmware without TRIG:MODE: stays unknown
+            changed = first || m != t.mode;
+            t.mode = m;
+            break;
+        }
         default:
             return false;
         }
@@ -1953,8 +1968,17 @@ void FramePump::pollTick()
     if (!m_active || !m_client || m_pollClock.elapsed() < kPollGapMs)
         return;
     m_pollClock.restart();
+    for (int n = 0; n < DeviceState::kPollCount && !pollServed(m_pollIdx); ++n)
+        m_pollIdx = (m_pollIdx + 1) % DeviceState::kPollCount;
     submitPoll(m_pollIdx, SPoll, false);
     m_pollIdx = (m_pollIdx + 1) % DeviceState::kPollCount;
+}
+
+bool FramePump::pollServed(int idx) const
+{
+    if (idx == DeviceState::kTrigBase + DeviceState::TMode)
+        return !m_noTrigMode;
+    return true;
 }
 
 void FramePump::setTriggerValue(int field, double value)
@@ -2001,6 +2025,9 @@ void FramePump::setTriggerValue(int field, double value)
     }
     case DeviceState::TNrej:
         arg = value != 0.0 ? QStringLiteral("1") : QStringLiteral("0");
+        break;
+    case DeviceState::TMode:
+        arg = QLatin1String(kTrigModes[qBound(0, int(value), 4)]);
         break;
     }
     const QString key = QStringLiteral("TRIG:%1").arg(field);

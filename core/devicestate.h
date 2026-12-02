@@ -24,6 +24,7 @@ struct TriggerState {
     double level = 0.0;  // TRIG:EDGE:LEV, V (NAN when the channel is uncalibrated)
     int sweep = 0;       // TRIG:SWE: 0 AUTO, 1 NORM, 2 SING
     bool nrej = false;   // TRIG:EDGE:NREJ 0|1
+    int mode = 0;        // TRIG:MODE: 0 EDGE, 1 PULS, 2 RUNT, 3 SLOP, 4 VID
     int known = 0;       // bit per TrigField
 };
 
@@ -42,10 +43,10 @@ struct Telemetry {
 
 struct DeviceState {
     enum Field { Disp = 0, Scal, Offs, Coup, Prob, FieldCount };
-    enum TrigField { TSour = 0, TSlop, TLev, TSwe, TNrej, TrigFieldCount };
+    enum TrigField { TSour = 0, TSlop, TLev, TSwe, TNrej, TMode, TrigFieldCount };
     enum TeleField { YSrat = 0, YMdep, YPerf, YRoll, YFcnt, YFqual, TeleFieldCount };
     // Poll index layout: channels 0-9 (ch * FieldCount + field), trigger
-    // 10-14, telemetry 15-20.
+    // 10-15, telemetry 16-21.
     static constexpr int kTrigBase = 2 * FieldCount;
     static constexpr int kTeleBase = kTrigBase + TrigFieldCount;
     static constexpr int kPollCount = kTeleBase + TeleFieldCount;

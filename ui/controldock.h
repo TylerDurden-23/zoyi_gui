@@ -6,6 +6,7 @@
 
 #include "core/devicestate.h"
 
+class QComboBox;
 class QLabel;
 class QPushButton;
 
@@ -40,6 +41,7 @@ protected:
 private:
     // Trigger card.
     struct TrigCard {
+        QComboBox *type = nullptr; // TRIG:MODE
         QPushButton *src[2] = {nullptr, nullptr};
         QPushButton *rise = nullptr, *fall = nullptr;
         QLabel *level = nullptr;

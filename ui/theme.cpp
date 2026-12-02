@@ -141,6 +141,32 @@ QComboBox#portCombo::down-arrow {
     border-right: 4px solid transparent;
     border-top: 5px solid #94a3b8;
 }
+/* small value pickers in the cards (trigger type, probe) */
+QComboBox[cls="field"] {
+    background: #0b1120;
+    border: 1px solid #1d2c44;
+    border-radius: 4px;
+    padding: 2px 22px 2px 8px;
+    color: #e2e8f0;
+    font-size: 12px;
+}
+QComboBox[cls="field"]:hover {
+    border-color: #334c73;
+}
+QComboBox[cls="field"]:disabled {
+    color: #64748b;
+}
+QComboBox[cls="field"]::drop-down {
+    border: none;
+    width: 18px;
+}
+QComboBox[cls="field"]::down-arrow {
+    width: 0;
+    height: 0;
+    border-left: 4px solid transparent;
+    border-right: 4px solid transparent;
+    border-top: 5px solid #94a3b8;
+}
 QComboBox QAbstractItemView {
     background: #101c30;
     border: 1px solid #243449;
