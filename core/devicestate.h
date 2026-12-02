@@ -68,6 +68,7 @@ struct DeviceCaps {
     QStringList cal;    // its CAL= procedures SYST:CAL starts (ZERO, GAIN, INT)
     bool spec = false;  // WAV:SPECtrum? (FFT view bins)
     bool bode = false;  // BODE:STATe? / BODE:DATA?
+    bool bodeCtl = false; // BODE:ACT / BODE:CONT (sweep started and set up from here)
     bool peak = false;  // WAV:POIN:MODE PEAK (min/max decimation, 0.18.0)
     bool frame = false; // WAV:FRAMe? (batch 11 item 1)
     bool env = false;   // WAV:ENVelope? (whole-record min/max envelope)
@@ -94,6 +95,7 @@ struct DeviceCaps {
         }
         spec = data.contains(QLatin1String("SPEC"));
         bode = data.contains(QLatin1String("BODE"));
+        bodeCtl = data.contains(QLatin1String("BODECTL"));
     }
 };
 Q_DECLARE_METATYPE(DeviceCaps)

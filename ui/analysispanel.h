@@ -6,6 +6,8 @@
 #include <QWidget>
 
 class QCheckBox;
+class QComboBox;
+class QPushButton;
 class QLabel;
 class QTabWidget;
 class QTimer;
@@ -56,13 +58,17 @@ public:
     static constexpr int kTagFirst = 100; // a range per request kind, cycled: replies to
     static constexpr int kTagLast = 199;  // an earlier copy are told apart and dropped
 
-    void setAvailable(bool spec, bool bode); // from SYST:CAP?
+    static constexpr int kSetupFirst = 210; // Bode setup: BODE:CONT:OPT? 210+row, BODE:CONT? 220+row
+    static constexpr int kSetupLast = 229;
+
+    void setAvailable(bool spec, bool bode, bool control = false); // from SYST:CAP?
     void setActive(bool on);                 // connected, scope mode, dock shown
     void reset();                            // link closed: no data, old replies dropped
     void onReply(int tag, const QString &text, const QByteArray &raw);
 
 signals:
     void wantRequest(int tag, const QString &cmd, bool raw, const QString &key); // FramePump::requestLatest
+    void wantSet(const QString &cmd);                                             // FramePump::sendCommand
 
 private:
     enum Kind { KSpec, KStat, KData, KindCount };
@@ -94,4 +100,16 @@ private:
     QCheckBox *m_fftLog = nullptr;
     QTimer *m_timer = nullptr;
     int m_tick = 0;
+    // Bode control (BODECTL): the meter's Analyze > Bode panel driven from here.
+    static constexpr int kSetupRows = 6; // START STOP DENSITY SETTLE AVERAGES DRIVE
+    void bodeAction(const char *action);
+    void loadSetup();
+    void setupReply(int tag, const QString &text);
+    bool m_control = false;
+    QWidget *m_ctl = nullptr;
+    QPushButton *m_open = nullptr, *m_run = nullptr, *m_stop = nullptr, *m_close = nullptr;
+    QComboBox *m_setup[kSetupRows] = {};
+    QStringList m_options[kSetupRows];
+    int m_values[kSetupRows] = {-1, -1, -1, -1, -1, -1}; // applied once its options are in
+    QLabel *m_setupInfo = nullptr;
 };

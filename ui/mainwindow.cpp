@@ -280,6 +280,7 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, int mcpPort, QWidg
     addDockWidget(Qt::RightDockWidgetArea, m_analysisDock);
     m_analysisDock->hide();
     connect(m_analysis, &AnalysisPanel::wantRequest, this, &MainWindow::wantLatestRequest);
+    connect(m_analysis, &AnalysisPanel::wantSet, this, &MainWindow::wantSet);
     connect(m_analysisAct, &QAction::toggled, m_analysisDock, &QDockWidget::setVisible);
     connect(m_analysisDock, &QDockWidget::visibilityChanged, this, [this](bool shown) {
         m_analysisShown = shown;
@@ -1103,7 +1104,8 @@ void MainWindow::onPumpReply(int tag, const QString &text, const QByteArray &raw
         m_dmm->onReply(tag, text);
     } else if (tag >= GenPanel::kTagFirst && tag <= GenPanel::kTagLast) {
         m_gen->onReply(tag, text);
-    } else if (tag >= AnalysisPanel::kTagFirst && tag <= AnalysisPanel::kTagLast) {
+    } else if ((tag >= AnalysisPanel::kTagFirst && tag <= AnalysisPanel::kTagLast)
+               || (tag >= AnalysisPanel::kSetupFirst && tag <= AnalysisPanel::kSetupLast)) {
         m_analysis->onReply(tag, text, raw);
     } else if (tag >= CalWizard::kTagFirst && tag <= CalWizard::kTagLast) {
         m_cal->onReply(tag, text, raw);
@@ -1120,7 +1122,7 @@ void MainWindow::onPumpReply(int tag, const QString &text, const QByteArray &raw
 
 void MainWindow::onCaps(const DeviceCaps &caps)
 {
-    m_analysis->setAvailable(caps.spec, caps.bode);
+    m_analysis->setAvailable(caps.spec, caps.bode, caps.bodeCtl);
     m_analysisAct->setEnabled(caps.spec || caps.bode);
     if (caps.cap)
         m_capsModel = caps.model;

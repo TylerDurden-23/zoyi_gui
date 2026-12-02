@@ -2,6 +2,10 @@
 #include "theme.h"
 
 #include <QCheckBox>
+#include <QComboBox>
+#include <QGridLayout>
+#include <QPushButton>
+#include <QRegularExpression>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMouseEvent>
@@ -303,6 +307,46 @@ AnalysisPanel::AnalysisPanel(QWidget *parent)
     m_bodeInfo = new QLabel(bodePage);
     m_bodeInfo->setTextFormat(Qt::RichText);
     bl->addWidget(m_bodeInfo);
+    m_ctl = new QWidget(bodePage);
+    auto *cl = new QGridLayout(m_ctl);
+    cl->setContentsMargins(0, 2, 0, 2);
+    const auto button = [this](const QString &text, const QString &tip, const char *action) {
+        auto *b = new QPushButton(text, m_ctl);
+        b->setToolTip(tip);
+        connect(b, &QPushButton::clicked, this, [this, action] { bodeAction(action); });
+        return b;
+    };
+    m_open = button(tr("Open"), tr("Open Analyze > Bode on the meter (Scope in RUN, both channels on)"), "OPEN");
+    m_run = button(tr("Run"), tr("Start a sweep with this setup"), "RUN");
+    m_stop = button(tr("Stop"), tr("Stop the sweep; the generator and the capture are restored"), "STOP");
+    m_close = button(tr("Close"), tr("Close the Bode panel on the meter"), "EXIT");
+    auto *brow = new QHBoxLayout;
+    for (auto *b : {m_open, m_run, m_stop, m_close})
+        brow->addWidget(b);
+    brow->addStretch(1);
+    cl->addLayout(brow, 0, 0, 1, 4);
+    cl->setColumnStretch(1, 1);
+    cl->setColumnStretch(3, 1);
+    static const char *const kNames[kSetupRows] = {"START", "STOP", "DENSITY", "SETTLE", "AVERAGES", "DRIVE"};
+    const QString labels[kSetupRows] = {tr("Start"), tr("Stop"), tr("Points/dec"), tr("Settle"), tr("Averages"), tr("Drive")};
+    for (int i = 0; i < kSetupRows; ++i) {
+        auto *l = new QLabel(labels[i], m_ctl);
+        m_setup[i] = new QComboBox(m_ctl);
+        m_setup[i]->setEnabled(false);
+        m_setup[i]->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+        const int col = (i % 2) * 2;
+        cl->addWidget(l, 1 + i / 2, col);
+        cl->addWidget(m_setup[i], 1 + i / 2, col + 1);
+        connect(m_setup[i], qOverload<int>(&QComboBox::activated), this, [this, i](int index) {
+            emit wantSet(QStringLiteral("BODE:CONT %1,%2").arg(QLatin1String(kNames[i])).arg(index));
+            loadSetup(); // a drive changes the frequencies on offer
+        });
+    }
+    m_setupInfo = new QLabel(m_ctl);
+    m_setupInfo->setWordWrap(true);
+    cl->addWidget(m_setupInfo, 4, 0, 1, 4);
+    m_ctl->setVisible(false);
+    bl->addWidget(m_ctl);
     m_gain = new AnalysisPlot(bodePage);
     m_gain->setLogX(true);
     m_gain->setEmptyText(tr("No Bode sweep since the meter started.\n"
@@ -324,8 +368,17 @@ AnalysisPanel::AnalysisPanel(QWidget *parent)
     m_bodeInfo->setText(tr("Not connected"));
 }
 
-void AnalysisPanel::setAvailable(bool spec, bool bode)
+void AnalysisPanel::setAvailable(bool spec, bool bode, bool control)
 {
+    const bool wasControl = m_control;
+    m_control = bode && control;
+    m_ctl->setVisible(m_control);
+    m_gain->setEmptyText(m_control ? tr("No Bode sweep since the meter started.\n"
+                                        "Open, then Run (CH1 on the generator, CH2 on the output).")
+                                   : tr("No Bode sweep since the meter started.\n"
+                                        "Run one on the meter: Analyze > Bode (CH1 on the generator, CH2 on the output)."));
+    if (m_control && !wasControl && m_active)
+        loadSetup();
     const bool wasKnown = m_known, wasSpec = m_spec, wasBode = m_bode;
     m_known = true;
     m_spec = spec;
@@ -361,6 +414,14 @@ void AnalysisPanel::reset()
     m_fft->setTraces({});
     m_fft->setMarker(qQNaN(), QString());
     m_gain->setTraces({});
+    m_control = false;
+    m_ctl->setVisible(false);
+    for (int i = 0; i < kSetupRows; ++i) {
+        m_setup[i]->clear();
+        m_setup[i]->setEnabled(false);
+        m_options[i].clear();
+        m_values[i] = -1;
+    }
     m_fftInfo->setText(tr("Not connected"));
     m_bodeInfo->setText(tr("Not connected"));
 }
@@ -378,6 +439,8 @@ void AnalysisPanel::setActive(bool on)
         m_tick = 0;
         m_timer->start();
         tick();
+        if (m_control)
+            loadSetup(); // as the meter's panel is now (NAN: closed)
     } else {
         m_timer->stop();
     }
@@ -406,8 +469,79 @@ void AnalysisPanel::tick()
         send(KStat, QStringLiteral("BODE:STAT?"), false);
 }
 
+void AnalysisPanel::bodeAction(const char *action)
+{
+    if (!m_active || !m_control)
+        return;
+    emit wantSet(QStringLiteral("BODE:ACT ") + QLatin1String(action));
+    if (qstrcmp(action, "EXIT")) {
+        loadSetup(); // after the action in the queue: the setup as it is now
+    } else {
+        for (auto *box : m_setup)
+            box->setEnabled(false);
+        m_setupInfo->setText(tr("Bode panel closed on the meter."));
+    }
+}
+
+void AnalysisPanel::loadSetup()
+{
+    static const char *const kNames[kSetupRows] = {"START", "STOP", "DENSITY", "SETTLE", "AVERAGES", "DRIVE"};
+    for (int i = 0; i < kSetupRows; ++i) {
+        m_options[i].clear();
+        emit wantRequest(kSetupFirst + i, QStringLiteral("BODE:CONT:OPT? %1").arg(QLatin1String(kNames[i])), false,
+                         QStringLiteral("an:bopt:%1").arg(i));
+        emit wantRequest(kSetupFirst + 10 + i, QStringLiteral("BODE:CONT? %1").arg(QLatin1String(kNames[i])), false,
+                         QStringLiteral("an:bval:%1").arg(i));
+    }
+}
+
+void AnalysisPanel::setupReply(int tag, const QString &text)
+{
+    static const char *const kNames[kSetupRows] = {"START", "STOP", "DENSITY", "SETTLE", "AVERAGES", "DRIVE"};
+    const int row = (tag - kSetupFirst) % 10;
+    if (row >= kSetupRows)
+        return;
+    auto *box = m_setup[row];
+    const QString t = text.trimmed();
+    if (t == QLatin1String("NAN") || t.isEmpty()) { // the panel is closed on the meter (or refused)
+        box->setEnabled(false);
+        m_setupInfo->setText(tr("Open the Bode panel to change the setup (the meter refuses it in HOLD, "
+                                "with a channel off or in interleave: see its screen)."));
+        return;
+    }
+    if (tag - kSetupFirst < 10) { // "total,count,\"name\",..." from a start: the rest asked for until all are in
+        const int comma = t.indexOf(QLatin1Char(','));
+        const int total = t.left(comma).toInt();
+        static const QRegularExpression kQuoted(QStringLiteral("\"([^\"]*)\""));
+        for (auto it = kQuoted.globalMatch(t); it.hasNext();)
+            m_options[row] << it.next().captured(1);
+        if (m_options[row].size() < total && t.count(QLatin1Char('"')) >= 2) {
+            emit wantRequest(tag, QStringLiteral("BODE:CONT:OPT? %1,%2").arg(QLatin1String(kNames[row])).arg(m_options[row].size()),
+                             false, QStringLiteral("an:bopt:%1").arg(row));
+            return;
+        }
+        const QSignalBlocker block(box);
+        box->clear();
+        box->addItems(m_options[row]);
+        if (m_values[row] >= 0 && m_values[row] < box->count())
+            box->setCurrentIndex(m_values[row]);
+        return;
+    }
+    const int index = t.left(t.indexOf(QLatin1Char(','))).toInt(); // "index,\"name\""
+    const QSignalBlocker block(box);
+    m_values[row] = index;
+    if (index >= 0 && index < box->count())
+        box->setCurrentIndex(index);
+    box->setEnabled(true);
+    m_setupInfo->setText(tr("Setup on the meter: changes are saved there as from its keys."));
+}
+
 void AnalysisPanel::onReply(int tag, const QString &text, const QByteArray &raw)
 {
+    if (tag >= kSetupFirst && tag <= kSetupLast) {
+        setupReply(tag, text);
+        return;
+    }
     int k = 0;
     while (k < KindCount && !(tag >= kRange[k][0] && tag <= kRange[k][1]))
         ++k;
