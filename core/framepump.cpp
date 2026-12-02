@@ -650,6 +650,9 @@ void FramePump::onText(qint64 cookieV, const QString &cmd, const QString &answer
         // (gen bump) and start a fresh cycle; a refresh-driven window send
         // lands between cycles and just re-kicks the next one.
         ++m_gen;
+        bool ok = false;
+        const int start = answer.trimmed().toInt(&ok);
+        m_meterStart = ok && start >= 1 ? start : m_winStart;
         // Any record chain is over (done or dropped by a view group). One
         // queued behind this window would move STAR/STOP again: drop it.
         dropRecord();
@@ -779,14 +782,14 @@ bool FramePump::applyCyclePre(int ch, const QString &answer)
         if (m_winPoin == 0) {
             m_recT0 = recordStart(cf.xorig, cf.count, cf.xinc);
             if (m_baseInt > 0.0) {
-                cf.xorig = m_recT0 + double(m_winStart - 1) * m_baseInt;
+                cf.xorig = m_recT0 + double(m_meterStart - 1) * m_baseInt;
                 cf.xinc = m_baseInt;
             }
             cf.stride = 1;
         } else {
             cf.stride = m_baseInt > 0.0 ? qMax(1, qRound(cf.xinc / m_baseInt)) : 1;
             if (m_baseInt > 0.0) {
-                const double t0 = cf.xorig - double(m_winStart - 1) * m_baseInt;
+                const double t0 = cf.xorig - double(m_meterStart - 1) * m_baseInt;
                 m_recT0 = recordStart(t0, m_recN, m_baseInt);
                 cf.xorig += m_recT0 - t0; // same shift for the window
             }
@@ -1097,7 +1100,7 @@ void FramePump::handleFrameBlock(const QByteArray &data)
         } else {
             cf.stride = m_baseInt > 0.0 ? qMax(1, qRound(cf.xinc / m_baseInt)) : 1;
             if (m_baseInt > 0.0) {
-                const double t0 = cf.xorig - double(m_winStart - 1) * m_baseInt;
+                const double t0 = cf.xorig - double(m_meterStart - 1) * m_baseInt;
                 m_recT0 = recordStart(t0, m_recN, m_baseInt);
                 cf.xorig += m_recT0 - t0;
             }

@@ -242,6 +242,7 @@ private:
     int m_recN = 65536;    // raw record length in samples
     bool m_running = true; // TRIG:STAT? says the acquisition is running
     int m_winStart = 1;    // WAV:STAR currently sent
+    int m_meterStart = 1;  // WAV:STAR in force (SWin answer): frames in flight use it
     int m_winCount = 0;    // window length in raw samples
     int m_winPoin = 0;     // WAV:POIN sent with the window (0 = raw)
     bool m_recChanged = false; // SRec saw a new record length/interval
