@@ -1727,6 +1727,11 @@ void FramePump::submitPoll(int idx, Step step, bool ahead, const QString &key)
         cmd = QStringLiteral("CHAN%1:%2").arg(c).arg(QLatin1String(kFieldCmd[f]));
     } else if (idx < DeviceState::kTeleBase) {
         cmd = QLatin1String(kTrigCmd[idx - DeviceState::kTrigBase]);
+    } else if (idx == DeviceState::kTeleBase + DeviceState::YSwap && !m_caps.data.contains(QLatin1String("SWAP"))) {
+        // OpenOSC without DISP:SWAP? (upstream's menu controls): the setting itself.
+        m_client->submit(QStringLiteral("SYST:SET? \"display.swap_channels\""), cookie(step, idx), true, false, true, key,
+                         ahead);
+        return;
     } else if (idx < DeviceState::kPollCount) {
         cmd = QLatin1String(kTeleCmd[idx - DeviceState::kTeleBase]);
     } else {
@@ -1947,9 +1952,10 @@ bool FramePump::applyTrigPoll(int idx, const QString &answer)
         break;
     }
     case DeviceState::YSwap: {
-        if (!answer.startsWith(QLatin1Char('0')) && !answer.startsWith(QLatin1Char('1')))
+        const bool on = answer.startsWith(QLatin1Char('1')) || answer.startsWith(QLatin1String("true"));
+        if (!on && !answer.startsWith(QLatin1Char('0')) && !answer.startsWith(QLatin1String("false")))
             return false;
-        const bool v = answer.startsWith(QLatin1Char('1'));
+        const bool v = on;
         changed = first || v != y.swap;
         y.swap = v;
         break;
@@ -1990,7 +1996,7 @@ bool FramePump::pollServed(int idx) const
     if (idx == DeviceState::kTrigBase + DeviceState::TMode)
         return !m_noTrigMode;
     if (idx == DeviceState::kTeleBase + DeviceState::YSwap)
-        return m_caps.done && m_caps.data.contains(QLatin1String("SWAP"));
+        return m_caps.done && (m_caps.data.contains(QLatin1String("SWAP")) || m_caps.data.contains(QLatin1String("CONT")));
     return true;
 }
 
