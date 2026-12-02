@@ -484,6 +484,22 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, int mcpPort, QWidg
     // Trigger: dock + level tag drag -> pump; model -> view + status bar.
     connect(m_controls, &ControlDock::triggerValue, m_pump, &FramePump::setTriggerValue);
     connect(m_controls, &ControlDock::trigAlignChanged, m_pump, &FramePump::setTrigAlign);
+    connect(m_controls, &ControlDock::triggerMidpoint, this, [this](int source) {
+        // The meter has no SCPI for it: the middle of the shown frame's band.
+        const ChannelFrame &cf = m_view->frame().ch[source - 1];
+        if (!m_view->hasFrame() || !cf.valid || cf.v.isEmpty()) {
+            statusBar()->showMessage(tr("50%: no CH%1 data yet").arg(source), 4000);
+            return;
+        }
+        float lo = cf.v.first(), hi = lo;
+        for (float x : cf.v) {
+            lo = qMin(lo, x);
+            hi = qMax(hi, x);
+        }
+        for (float x : cf.vHi)
+            hi = qMax(hi, x);
+        m_pump->setTriggerValue(DeviceState::TLev, (double(lo) + hi) / 2.0);
+    });
     connect(m_view, &WaveView::renderSincChanged, m_pump, &FramePump::setTrigAlignSinc);
     connect(m_controls, &ControlDock::cursorModeChanged, m_view, &WaveView::setCursorMode);
     connect(m_controls, &ControlDock::cursorChannelChanged, m_view, &WaveView::setCursorChannel);

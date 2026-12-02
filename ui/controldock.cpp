@@ -386,6 +386,14 @@ QWidget *ControlDock::buildTrigCard()
     name->setProperty("cls", QStringLiteral("cardTitle"));
     h->addWidget(name);
     h->addStretch(1);
+    auto *lh = new QPushButton(QStringLiteral("50%"), card);
+    lh->setProperty("cls", QStringLiteral("iconbtn"));
+    lh->setFocusPolicy(Qt::NoFocus);
+    lh->setToolTip(tr("Set the trigger level to the middle of the trigger channel's signal "
+                      "(as holding F3 on the meter)"));
+    connect(lh, &QPushButton::clicked, this,
+            [this] { emit triggerMidpoint(qBound(1, m_state.trig.source, 2)); });
+    h->addWidget(lh);
     k.type = new QComboBox(card);
     k.type->setProperty("cls", QStringLiteral("field"));
     k.type->addItems({tr("Edge"), tr("Pulse"), tr("Runt"), tr("Slope"), tr("Video")});

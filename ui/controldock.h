@@ -31,6 +31,7 @@ signals:
     void channelValue(int ch, int field, double value); // DeviceState::Field
     void triggerValue(int field, double value);         // DeviceState::TrigField
     void trigAlignChanged(bool on);                     // PC sub-sample alignment
+    void triggerMidpoint(int source);                   // 50%: level to the signal's midpoint
     void collapsedChanged(bool collapsed);
     void cursorModeChanged(int mode);
     void cursorChannelChanged(int ch);
