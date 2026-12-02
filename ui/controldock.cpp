@@ -23,7 +23,9 @@ const QChar kMicro(0x00B5);
 // V/div steps of the firmware at 1x (VoltageRanges::Values, mV).
 const int kMv[] = {20, 40, 50, 100, 200, 500, 1000, 2000, 2500, 5000, 10000};
 constexpr int kMvCount = int(sizeof kMv / sizeof kMv[0]);
-const int kProbes[3] = {1, 10, 100};
+// CHAN:PROB presets (scope::ProbeAttenuation::Values).
+const int kProbes[] = {1, 10, 20, 50, 100, 200, 500, 1000, 10000};
+constexpr int kProbeCount = int(sizeof kProbes / sizeof kProbes[0]);
 const QColor kChColor[2] = {QColor(0xfa, 0xcc, 0x15), QColor(0x38, 0xbd, 0xf8)};
 
 void repolish(QWidget *w)
@@ -352,21 +354,22 @@ QWidget *ControlDock::buildCard(int c)
     cr->addWidget(k.dc, 1);
     v->addLayout(cr);
 
-    // Probe presets (the firmware also takes 50/500/1000 over SCPI).
+    // Probe ratio: the firmware's presets.
     auto *pb = new QHBoxLayout;
     pb->setSpacing(0);
     pb->addWidget(rowLabel(tr("Probe"), card));
     pb->addSpacing(5);
-    auto *pg = new QButtonGroup(card);
-    for (int i = 0; i < 3; ++i) {
-        k.prob[i] = seg(QStringLiteral("%1x").arg(kProbes[i]), card);
-        k.prob[i]->setToolTip(tr("Set CH%1 probe attenuation to %2x").arg(ch).arg(kProbes[i]));
-        pg->addButton(k.prob[i]);
-        const double p = kProbes[i];
-        connect(k.prob[i], &QPushButton::clicked, this,
-                [this, ch, p] { emit channelValue(ch, DeviceState::Prob, p); });
-        pb->addWidget(k.prob[i], 1);
-    }
+    k.prob = new QComboBox(card);
+    k.prob->setProperty("cls", QStringLiteral("field"));
+    k.prob->setFocusPolicy(Qt::NoFocus);
+    for (int p : kProbes)
+        k.prob->addItem(QStringLiteral("%1x").arg(p));
+    k.prob->setToolTip(tr("CH%1 probe attenuation").arg(ch));
+    connect(k.prob, QOverload<int>::of(&QComboBox::activated), this, [this, ch](int i) {
+        if (i >= 0 && i < kProbeCount)
+            emit channelValue(ch, DeviceState::Prob, kProbes[i]);
+    });
+    pb->addWidget(k.prob, 1);
     v->addLayout(pb);
     return card;
 }
@@ -707,9 +710,22 @@ void ControlDock::refresh(int c)
     const bool coupKnown = cs.known & (1 << DeviceState::Coup);
     setSegChecked(k.ac, coupKnown && cs.ac);
     setSegChecked(k.dc, coupKnown && !cs.ac);
-    for (int i = 0; i < 3; ++i)
-        setSegChecked(k.prob[i], (cs.known & (1 << DeviceState::Prob))
-                                     && std::abs(cs.prob - kProbes[i]) < 1e-9);
+    {
+        const QSignalBlocker block(k.prob);
+        while (k.prob->count() > kProbeCount)
+            k.prob->removeItem(kProbeCount);
+        int idx = -1;
+        if (cs.known & (1 << DeviceState::Prob)) {
+            for (int i = 0; i < kProbeCount && idx < 0; ++i)
+                if (std::abs(cs.prob - kProbes[i]) < 1e-9)
+                    idx = i;
+            if (idx < 0) { // a ratio from the meter's settings that is no preset
+                k.prob->addItem(QStringLiteral("%1x").arg(cs.prob, 0, 'g', 4));
+                idx = kProbeCount;
+            }
+        }
+        k.prob->setCurrentIndex(idx);
+    }
 
     const bool dispKnown = cs.known & (1 << DeviceState::Disp);
     m_sumCh[c].scale->setText(dispKnown && !cs.disp ? tr("OFF") : k.scale->text());

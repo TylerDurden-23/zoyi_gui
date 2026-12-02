@@ -12,7 +12,7 @@ class QPushButton;
 
 // Left control dock: per channel the display
 // switch, V/div arrows, position in divisions with arrows and zero,
-// coupling AC/DC and probe 1x/10x/100x. Values come from the device state
+// coupling AC/DC and the probe ratio. Values come from the device state
 // model (FramePump::stateChanged); every control emits a set that the pump
 // sends and reads back, so the widgets always show what the meter holds.
 class ControlDock : public QWidget {
@@ -67,7 +67,7 @@ private:
         QLabel *scale = nullptr;
         QLabel *pos = nullptr;
         QPushButton *ac = nullptr, *dc = nullptr;
-        QPushButton *prob[3] = {nullptr, nullptr, nullptr};
+        QComboBox *prob = nullptr; // presets, plus the meter's ratio when it is none
     };
     QWidget *buildCard(int c);
     void stepScale(int c, int dir);
