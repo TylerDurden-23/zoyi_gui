@@ -7,6 +7,7 @@
   <key>CFBundleIdentifier</key><string>io.github.fletto2.zoyi-gui</string>
   <key>CFBundleExecutable</key><string>zoyi_gui</string>
   <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleIconFile</key><string>zoyi_gui.icns</string>
   <key>CFBundleVersion</key><string>1</string>
   <key>CFBundleShortVersionString</key><string>0.1.11</string>
   <key>LSMinimumSystemVersion</key><string>@MACOS_MIN@</string>
