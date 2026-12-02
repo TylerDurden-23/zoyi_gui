@@ -546,7 +546,9 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, int mcpPort, QWidg
     // kept by WaveView itself, trace/*).
     {
         QSettings s;
-        restoreGeometry(s.value(QStringLiteral("window/geometry")).toByteArray());
+        const QByteArray geometry = s.value(QStringLiteral("window/geometry")).toByteArray();
+        if (geometry.isEmpty() || !restoreGeometry(geometry))
+            setWindowState(windowState() | Qt::WindowMaximized); // first start: fill the screen
         restoreState(s.value(QStringLiteral("window/state")).toByteArray());
         dock->hide();
         auto syncLeftWidth = [this](bool collapsed) {
