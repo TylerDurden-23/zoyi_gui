@@ -89,6 +89,7 @@ public:
     explicit FramePump(QObject *parent = nullptr);
 
     void setClient(ScpiClient *client); // same thread as the client only
+    void onResynced(); // ScpiClient::resynced: the dropped frame chain starts again
     void setPoints(int points);         // WAV:POIN n (max pts/channel); 0 = full window
 
 signals:

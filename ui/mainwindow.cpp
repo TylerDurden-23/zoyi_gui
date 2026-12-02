@@ -371,6 +371,7 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, int mcpPort, QWidg
     // client responses and follows the link state.
     connect(m_client, &ScpiClient::response, m_pump, &FramePump::onText);
     connect(m_client, &ScpiClient::rawResponse, m_pump, &FramePump::onRaw);
+    connect(m_client, &ScpiClient::resynced, m_pump, &FramePump::onResynced);
     // 5: the pump starts once SYST:MODE? says SCOP (setMeterMode).
     connect(this, &MainWindow::wantPumpStart, m_pump, &FramePump::start);
     connect(this, &MainWindow::wantPumpStop, m_pump, &FramePump::stop);

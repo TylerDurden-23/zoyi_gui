@@ -53,6 +53,7 @@ signals:
     void rawResponse(qint64 cookie, const QString &cmd, const QByteArray &data);
     void traffic(const QString &line); // "-> cmd" / "<- reply" / ". info" / "! problem"
     void scpiError(const QString &err); // SYST:ERR? code != 0
+    void resynced(); // the link is clean again; requests in flight before it were dropped unanswered
 
 public slots:
     void openPort(const QString &name);

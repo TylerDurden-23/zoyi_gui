@@ -420,6 +420,7 @@ void ScpiClient::onReadyRead()
             if (m_port.write("*ESE 0\n") >= 0)
                 m_wireQueued += 7;
             emit traffic(QStringLiteral(". resync done, link clean"));
+            emit resynced();
             pump();
         }
         return;

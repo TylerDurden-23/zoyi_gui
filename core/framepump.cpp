@@ -2230,6 +2230,16 @@ void FramePump::setTimeOffset(double s)
     m_ovPos.start();
 }
 
+void FramePump::onResynced()
+{
+    // The 1.5 s horizontal refresh keeps feeding the watchdog, so it would never see this.
+    if (!m_active || m_idle)
+        return;
+    emit info(QStringLiteral(". pump restart after resync"));
+    ++m_gen; // the dropped requests never answer
+    restartAfterBarrier();
+}
+
 void FramePump::onWatchdog()
 {
     if (!m_active || m_idle)
