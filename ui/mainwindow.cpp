@@ -41,6 +41,7 @@
 #include <QMetaType>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QScrollArea>
 #include <QSerialPortInfo>
 #include <QStatusBar>
@@ -1088,7 +1089,15 @@ void MainWindow::onPumpReply(int tag, const QString &text, const QByteArray &raw
         if (caps.cap) { // else the retry asks again; a stray line must not undo the pump's caps
             m_capTimer->stop();
             onCaps(caps);
+        } else if (text.trimmed() == QLatin1String("NAN")) {
+            m_capTimer->stop(); // not served: firmware without SYST:CAP? may still have SYST:CAL
+            emit wantRequest(7, QStringLiteral("SYST:CAL:STAT?"), false);
         }
+    } else if (tag == 7) {
+        // "kind,state,result,percent,run...": the zero and gain starts are served.
+        static const QRegularExpression kStat(QStringLiteral("^[A-Z]+,[A-Z]+,"));
+        if (m_cal && kStat.match(text.trimmed()).hasMatch())
+            m_cal->setCalCaps({QStringLiteral("ZERO"), QStringLiteral("GAIN")});
     } else if (tag >= DmmPanel::kTagFirst && tag <= DmmPanel::kTagLast) {
         m_dmm->onReply(tag, text);
     } else if (tag >= GenPanel::kTagFirst && tag <= GenPanel::kTagLast) {
