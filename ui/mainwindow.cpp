@@ -1029,9 +1029,18 @@ void MainWindow::onFailed(const QString &what)
     setChipState(QStringLiteral("wait"), tr("ERROR"));
     setLinkChip(QStringLiteral("#f87171"), tr("link error"));
     const QString w = what.toLower();
-    const bool busy = w.contains(QLatin1String("denied")) || w.contains(QLatin1String("busy"))
-                      || w.contains(QLatin1String("in use"));
-    statusBar()->showMessage(busy ? tr("Port in use by another program") : what, 8000);
+    const bool denied = w.contains(QLatin1String("denied"));
+#ifdef Q_OS_WIN
+    const bool busy = denied || w.contains(QLatin1String("busy")) || w.contains(QLatin1String("in use"));
+#else
+    // Unix: denied is the device node's permissions; Qt says "locking" when another program has it.
+    const bool busy = w.contains(QLatin1String("busy")) || w.contains(QLatin1String("in use"))
+                      || w.contains(QLatin1String("lock"));
+    if (denied && !busy)
+        statusBar()->showMessage(tr("No permission for the port: add your user to the dialout group (see README)"), 15000);
+    else
+#endif
+        statusBar()->showMessage(busy ? tr("Port in use by another program") : what, 8000);
     if (!m_userClose && m_autoReAct->isChecked())
         m_reTimer->start();
 }
