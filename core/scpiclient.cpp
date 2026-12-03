@@ -15,6 +15,7 @@ constexpr int kConnectTimeoutMs = 5000;
 bool isSlowQueryCmd(const QString &cmd)
 {
     return cmd.startsWith(QLatin1String("WAV:FRAM"), Qt::CaseInsensitive)
+           || cmd.startsWith(QLatin1String("WAV:VIEW"), Qt::CaseInsensitive)
            || cmd.startsWith(QLatin1String("WAV:ENV"), Qt::CaseInsensitive);
 }
 
@@ -217,9 +218,9 @@ int ScpiClient::silentLimitMs() const
     if (m_transport == Transport::Serial)
         return kSilentMs;
     // WebSocket sends keepalive PING frames every 5 s of silence; ESP32-C3 answers PONG
-    // independently of any held STM32 WAV:FRAM?/WAV:ENV?, so 15 s of silence always means
-    // the Wi-Fi link is gone. Raw TCP has no PING, so keep the 210 s limit only while a
-    // slow WAV:FRAM?/WAV:ENV? query may legitimately be waiting for a trigger.
+    // independently of any held STM32 WAV:FRAM?/WAV:VIEW?/WAV:ENV?, so 15 s of silence always
+    // means the Wi-Fi link is gone. Raw TCP has no PING, so keep the 210 s limit while a slow
+    // waveform query may legitimately be waiting for a trigger.
     if (m_transport == Transport::WebSocket)
         return kWirelessSilentMs;
     return (hasSlowQueryInFlight() || (m_resync && m_resyncSlow)) ? kSilentMs : kWirelessSilentMs;

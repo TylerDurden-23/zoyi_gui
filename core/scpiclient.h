@@ -166,7 +166,7 @@ private:
     QByteArray m_wsRx;
     bool m_wsReady = false;
     bool m_netConnecting = false;
-    bool m_resyncSlow = false; // resync started from a slow query (WAV:FRAM?/WAV:ENV?)
+    bool m_resyncSlow = false; // resync started from a slow query (WAV:FRAM?/WAV:VIEW?/WAV:ENV?)
     QElapsedTimer m_wsPingClock; // rate-limit WebSocket keepalive PING frames
 
     QSerialPort m_port;
