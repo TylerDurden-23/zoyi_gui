@@ -99,7 +99,25 @@ bool FramePump::wireless() const
 
 int FramePump::watchdogMs() const
 {
-    return wireless() ? 10000 : 4000;
+    if (!wireless())
+        return 4000;
+    if (m_running && !m_rolling && m_scal > 0.0) {
+        const int recMs = qMin(201000, int(std::ceil(10.0 * m_scal * 1000.0)));
+        return qMax(10000, 6000 + recMs);
+    }
+    return 10000;
+}
+
+void FramePump::updateRecordWait()
+{
+    if (!m_client)
+        return;
+    if (wireless() && m_running && !m_rolling && m_scal > 0.0) {
+        const int recMs = qMin(201000, int(std::ceil(10.0 * m_scal * 1000.0)));
+        m_client->setRecordWaitMs(recMs + 2000);
+    } else {
+        m_client->setRecordWaitMs(0);
+    }
 }
 
 int FramePump::effectivePoints() const
@@ -374,6 +392,7 @@ void FramePump::kickCycle()
     const bool roll = rolling();
     if (roll != m_rolling) {
         m_rolling = roll;
+        updateRecordWait();
         emit info(roll ? QStringLiteral(". roll mode on (%1 s/div, Auto)").arg(m_scal)
                        : QStringLiteral(". roll mode off"));
         emit status(roll ? QStringLiteral("ROLL") : QStringLiteral("RUN"));
@@ -553,6 +572,7 @@ void FramePump::onText(qint64 cookieV, const QString &cmd, const QString &answer
             if (step == RScal && m_scal > 0.0 && std::abs(v - m_scal) > 1e-9 * v)
                 m_recPoll = true;
             m_scal = v;
+            updateRecordWait();
             m_setupMask |= 1;
             m_refreshMask |= 1;
         }
@@ -647,6 +667,20 @@ void FramePump::onText(qint64 cookieV, const QString &cmd, const QString &answer
                 baseOk = true;
             }
         }
+        // At slow timebases (>= 200 ms/div, not rolling), a repeated WAV:PRE? after the
+        // startup capability probe times out at OpenOSC's 1 s legacy wait and answers NAN.
+        // Fall back to ACQ:SRAT? and ACQ:MDEP? already polled at start.
+        if (!baseOk && (m_state.tele.known & (1 << DeviceState::YSrat)) && m_state.tele.srat > 0.0
+            && (m_state.tele.known & (1 << DeviceState::YMdep)) && m_state.tele.mdep > 0) {
+            m_recN = m_state.tele.mdep;
+            m_baseInt = 1.0 / m_state.tele.srat;
+            m_setupMask |= 4;
+            baseOk = true;
+            emit info(QStringLiteral(". base PRE %1: using ACQ:SRAT/MDEP (%2 pts, %3 s/pt)")
+                          .arg(answer)
+                          .arg(m_recN)
+                          .arg(m_baseInt));
+        }
         if (baseOk && (m_setupMask & 7) == 7) {
             computeScreenWindow();
             sendWindow(QString(), false, false);
@@ -690,6 +724,28 @@ void FramePump::onText(qint64 cookieV, const QString &cmd, const QString &answer
                     sendWindow(QString(), false, false);
                 }
             }
+        } else if (!rolling() && m_scal >= 0.2 * (1.0 - 1e-6)) {
+            // At slow timebases (>= 200 ms/div), WAV:PRE? can answer NAN after 1 s: refresh
+            // ACQ:SRAT? and ACQ:MDEP? and apply them if already known.
+            submitPoll(DeviceState::kTeleBase + DeviceState::YSrat, SPoll, false);
+            submitPoll(DeviceState::kTeleBase + DeviceState::YMdep, SPoll, false);
+            if ((m_state.tele.known & (1 << DeviceState::YSrat)) && m_state.tele.srat > 0.0
+                && (m_state.tele.known & (1 << DeviceState::YMdep)) && m_state.tele.mdep > 0) {
+                const int count = m_state.tele.mdep;
+                const double xinc = 1.0 / m_state.tele.srat;
+                const bool sameRate = std::abs(xinc - m_baseInt) <= 1e-6 * xinc;
+                if (count != m_recN || !sameRate) {
+                    m_recN = count;
+                    m_baseInt = xinc;
+                    if (step == SRec) {
+                        m_recChanged = true;
+                    } else if (m_running && !m_manualWin) {
+                        m_ovDue = true;
+                        computeScreenWindow();
+                        sendWindow(QString(), false, false);
+                    }
+                }
+            }
         }
     } else if (step == SWin) {
         // Window applied. Drop anything a mid-flight cycle still expects
@@ -730,6 +786,7 @@ void FramePump::onText(qint64 cookieV, const QString &cmd, const QString &answer
         const double v = answer.toDouble();
         if (v > 0.0) {
             m_scal = v;
+            updateRecordWait();
             m_offs = (0.5 - m_pos / 100.0) * 10.0 * m_scal;
         }
         ++m_gen;
@@ -1424,6 +1481,7 @@ void FramePump::stepTimeScale(double s)
     if (s <= 0.0)
         return;
     m_scal = ladderStep(s, 0); // snap: firmware range is the 1-2-5 ladder
+    updateRecordWait();
     // Answers already in flight describe the old timebase: a late RScal
     // would undo m_scal and a stale refresh pair would end the hold early.
     // New gen drops them (the window group below is sent under it).
@@ -1523,6 +1581,7 @@ void FramePump::onStatus(const QString &answer, bool barrier)
     bool resumed = false;
     if (run != m_running) {
         m_running = run;
+        updateRecordWait();
         emit info(run ? QStringLiteral(". acquisition running (%1)").arg(answer)
                       : QStringLiteral(". acquisition stopped"));
         if (run) {

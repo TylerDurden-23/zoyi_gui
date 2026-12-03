@@ -89,6 +89,8 @@ public slots:
     void dropQueued(const QString &coalesceKey); // remove same-key queued tasks
     void setPipelineDepth(int depth) { m_depth = qMax(1, depth); }
     int pipelineDepth() const { return m_depth; }
+    // Extra wait time for slow waveform queries (WAV:FRAM?/VIEW?/ENV?) in RUN at slow timebases.
+    void setRecordWaitMs(int ms) { m_recordWaitMs = qBound(0, ms, 205000); }
 
 private slots:
     void onReadyRead();
@@ -145,6 +147,7 @@ private:
     bool isTransportOpen() const;
     bool isConnecting() const;
     int silentLimitMs() const;
+    int taskTimeoutMs(const Task &t) const;
     bool hasSlowQueryInFlight() const;
     qint64 writeWire(const QByteArray &bytes);
     QString transportError() const;
@@ -202,6 +205,7 @@ private:
     qint64 m_wireDone = 0;   // bytes the port reported written
     int m_depth = 8;         // max outstanding pump-lane replies
     int m_timeoutMs = 1500;
+    int m_recordWaitMs = 0;  // added to m_timeoutMs for slow waveform queries over wireless
     int m_errDrain = 0;
     bool m_autoErrCheck = true;
 };

@@ -226,6 +226,13 @@ int ScpiClient::silentLimitMs() const
     return (hasSlowQueryInFlight() || (m_resync && m_resyncSlow)) ? kSilentMs : kWirelessSilentMs;
 }
 
+int ScpiClient::taskTimeoutMs(const Task &t) const
+{
+    if (isWireless() && isSlowQueryCmd(t.cmd))
+        return m_timeoutMs + m_recordWaitMs;
+    return m_timeoutMs;
+}
+
 QString ScpiClient::transportError() const
 {
     return m_transport == Transport::Serial ? m_port.errorString() : m_sock.errorString();
@@ -327,6 +334,7 @@ void ScpiClient::openPort(const QString &name)
     m_wsAccept.clear();
     m_wsReady = false;
     m_resyncSlow = false;
+    m_recordWaitMs = 0;
     m_wsPingClock.invalidate();
     m_wireQueued = 0;
     m_wireDone = 0;
@@ -911,7 +919,7 @@ void ScpiClient::pump()
             return;
         }
         m_inflight.push_back(std::move(t));
-        m_timer.start(m_timeoutMs);
+        m_timer.start(taskTimeoutMs(m_inflight.front()));
         return;
     }
 
@@ -937,7 +945,7 @@ void ScpiClient::pump()
         }
         m_inflight.push_back(std::move(t));
         if (first)
-            m_timer.start(m_timeoutMs);
+            m_timer.start(taskTimeoutMs(m_inflight.front()));
     }
     // A non-quiet pump set may have queued an error check with nothing in
     // flight: start it now.
@@ -987,7 +995,7 @@ void ScpiClient::processRx(bool gotBytes)
     // Progress-based timeout: a long block that keeps arriving never times
     // out, only a silent link does.
     if (gotBytes && !m_inflight.empty() && m_timer.isActive())
-        m_timer.start(m_timeoutMs);
+        m_timer.start(taskTimeoutMs(m_inflight.front()));
     for (;;) {
         if (!m_inflight.empty() && m_inflight.front().isRaw) {
             if (!tryReadBlock())
@@ -1068,7 +1076,7 @@ void ScpiClient::onTimeout()
     }
     const int more = int(m_inflight.size()) - 1;
     emit traffic(QStringLiteral("! timeout %1 ms: %2%3%4")
-                     .arg(m_timeoutMs)
+                     .arg(taskTimeoutMs(head))
                      .arg(head.cmd, partial,
                           more > 0 ? QStringLiteral("  (%1 more in flight dropped)").arg(more)
                                    : QString()));
@@ -1244,7 +1252,7 @@ void ScpiClient::finishCurrent()
         m_inflight.pop_front();
         finishSet(done);
         if (!m_inflight.empty())
-            m_timer.start(m_timeoutMs); // the next reply's own timeout
+            m_timer.start(taskTimeoutMs(m_inflight.front())); // the next reply's own timeout
     }
     pump();
 }
