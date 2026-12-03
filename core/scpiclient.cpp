@@ -12,6 +12,12 @@ constexpr quint16 kDefaultWsPort = 5026;
 constexpr int kWsMaxClientFrame = 1024; // ESP32-C3 ScpiWebSocket input buffer
 constexpr int kConnectTimeoutMs = 5000;
 
+bool isSlowQueryCmd(const QString &cmd)
+{
+    return cmd.startsWith(QLatin1String("WAV:FRAM"), Qt::CaseInsensitive)
+           || cmd.startsWith(QLatin1String("WAV:ENV"), Qt::CaseInsensitive);
+}
+
 } // namespace
 
 bool ScpiClient::isNetworkTarget(const QString &target)
@@ -162,7 +168,7 @@ ScpiClient::ScpiClient(QObject *parent)
             linkLost(tr("writes keep failing"));
             return;
         }
-        if (!portListed() || m_lastRx.elapsed() > kSilentMs || (answered && ++m_resyncSilent >= 5)) {
+        if (!portListed() || m_lastRx.elapsed() > silentLimitMs() || (answered && ++m_resyncSilent >= 5)) {
             linkLost(tr("no answer from the meter"));
             return;
         }
@@ -196,6 +202,27 @@ bool ScpiClient::isConnecting() const
     if (m_transport == Transport::Serial)
         return false;
     return m_netConnecting;
+}
+
+bool ScpiClient::hasSlowQueryInFlight() const
+{
+    for (const Task &t : m_inflight)
+        if (isSlowQueryCmd(t.cmd))
+            return true;
+    return false;
+}
+
+int ScpiClient::silentLimitMs() const
+{
+    if (m_transport == Transport::Serial)
+        return kSilentMs;
+    // WebSocket sends keepalive PING frames every 5 s of silence; ESP32-C3 answers PONG
+    // independently of any held STM32 WAV:FRAM?/WAV:ENV?, so 15 s of silence always means
+    // the Wi-Fi link is gone. Raw TCP has no PING, so keep the 210 s limit only while a
+    // slow WAV:FRAM?/WAV:ENV? query may legitimately be waiting for a trigger.
+    if (m_transport == Transport::WebSocket)
+        return kWirelessSilentMs;
+    return (hasSlowQueryInFlight() || (m_resync && m_resyncSlow)) ? kSilentMs : kWirelessSilentMs;
 }
 
 QString ScpiClient::transportError() const
@@ -298,6 +325,8 @@ void ScpiClient::openPort(const QString &name)
     m_wsRx.clear();
     m_wsAccept.clear();
     m_wsReady = false;
+    m_resyncSlow = false;
+    m_wsPingClock.invalidate();
     m_wireQueued = 0;
     m_wireDone = 0;
 
@@ -610,6 +639,8 @@ void ScpiClient::closePort()
     m_connectTimer.stop();
     m_resyncTimer.stop();
     m_resync = false;
+    m_resyncSlow = false;
+    m_wsPingClock.invalidate();
     m_queue.clear();
     m_pumpQ.clear();
     m_inflight.clear();
@@ -704,9 +735,25 @@ void ScpiClient::dropPumpWork()
 
 void ScpiClient::checkAlive()
 {
-    // Silent past the longest firmware wait: dead even when the OS keeps the handle.
-    if (isTransportOpen() && !m_dtrTimer.isActive() && m_lastRx.isValid() && m_lastRx.elapsed() > kSilentMs)
+    if (!isTransportOpen() || m_dtrTimer.isActive() || !m_lastRx.isValid())
+        return;
+    // Silent past the transport's limit: dead even when the OS keeps the handle/socket.
+    if (m_lastRx.elapsed() > silentLimitMs()) {
         linkLost(tr("no answer from the meter"));
+        return;
+    }
+    // WebSocket keepalive: probe an idle link so silent Wi-Fi loss is detected in ~15 s
+    // even while the meter holds a slow WAV:FRAM? acquisition.
+    if (m_transport == Transport::WebSocket && m_lastRx.elapsed() >= kWsPingMs
+        && (!m_wsPingClock.isValid() || m_wsPingClock.elapsed() >= kWsPingMs)) {
+        m_wsPingClock.start();
+        const QByteArray ping = makeWsFrame(0x09, QByteArray());
+        const qint64 w = m_sock.write(ping);
+        if (w < 0)
+            writeFailed();
+        else
+            m_wireQueued += w;
+    }
 }
 
 void ScpiClient::leaveThenClose(const QString &cmd)
@@ -755,6 +802,8 @@ void ScpiClient::linkLost(const QString &why)
     m_connectTimer.stop();
     m_resyncTimer.stop();
     m_resync = false;
+    m_resyncSlow = false;
+    m_wsPingClock.invalidate();
     m_queue.clear();
     m_pumpQ.clear();
     m_inflight.clear();
@@ -922,6 +971,7 @@ void ScpiClient::processRx(bool gotBytes)
     if (m_resync) {
         if (scanResync()) {
             m_resync = false;
+            m_resyncSlow = false;
             m_resyncTimer.stop();
             m_rx.clear();
             const qint64 w = writeWire(QByteArrayLiteral("*ESE 0\n"));
@@ -1023,6 +1073,7 @@ void ScpiClient::onTimeout()
                                    : QString()));
     // Replies behind a lost one cannot be matched any more: drop them all,
     // then resync so their late answers never pair with newer tasks.
+    m_resyncSlow = hasSlowQueryInFlight();
     m_inflight.clear();
     m_rx.clear();
     finishSet(head);
@@ -1035,6 +1086,7 @@ void ScpiClient::desyncResync(const QString &cmd, const char *why)
                      .arg(cmd, QLatin1String(why))
                      .arg(m_inflight.size()));
     m_timer.stop();
+    m_resyncSlow = false;
     m_inflight.clear();
     m_rx.clear();
     startResync();

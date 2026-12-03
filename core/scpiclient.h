@@ -144,6 +144,8 @@ private:
 
     bool isTransportOpen() const;
     bool isConnecting() const;
+    int silentLimitMs() const;
+    bool hasSlowQueryInFlight() const;
     qint64 writeWire(const QByteArray &bytes);
     QString transportError() const;
     qint64 transportBytesToWrite() const;
@@ -164,6 +166,8 @@ private:
     QByteArray m_wsRx;
     bool m_wsReady = false;
     bool m_netConnecting = false;
+    bool m_resyncSlow = false; // resync started from a slow query (WAV:FRAM?/WAV:ENV?)
+    QElapsedTimer m_wsPingClock; // rate-limit WebSocket keepalive PING frames
 
     QSerialPort m_port;
     QTcpSocket m_sock;
@@ -184,6 +188,8 @@ private:
     QElapsedTimer m_writeFailClock; // since the first of m_writeFails
     int m_writeFails = 0;           // write failures since bytes last moved
     static constexpr int kSilentMs = 210000; // past FRAM?/ENV?'s longest wait (1 s + 201 s record)
+    static constexpr int kWirelessSilentMs = 15000; // silent Wi-Fi drop detection
+    static constexpr int kWsPingMs = 5000;          // WebSocket keepalive PING interval when idle
     bool m_losing = false; // linkLost running (close can raise errors)
     bool m_closing = false; // leaveThenClose: only its OFF goes out
     std::deque<Task> m_queue;    // UI lane: user commands, error checks

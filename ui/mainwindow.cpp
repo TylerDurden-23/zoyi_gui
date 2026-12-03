@@ -803,14 +803,8 @@ void MainWindow::autoConnect()
             m_reTimer->stop();
         return;
     }
-    if (!m_lastPort.isEmpty() && ScpiClient::isNetworkTarget(m_lastPort)) {
-        if (m_netReClock.isValid() && m_netReClock.elapsed() < 3000)
-            return;
-        m_netReClock.start();
-        startConnect(m_lastPort);
-        return;
-    }
-    // The last port once it is back, else the one ZOYI meter: with several, the user picks.
+    // Check ZOYI USB ports first: if the user plugs the meter in over USB while a wireless
+    // link is down, pick it up automatically (matching normal single-meter USB behavior).
     QStringList zoyi;
     for (const auto &p : QSerialPortInfo::availablePorts()) {
         if (!m_lastPort.isEmpty() && p.portName() == m_lastPort) {
@@ -822,14 +816,22 @@ void MainWindow::autoConnect()
     }
     if (!zoyi.contains(m_autoTried))
         m_autoTried.clear(); // gone: try it again when it is back
-    if (zoyi.size() != 1 || zoyi.first() == m_autoTried)
-        return; // several meters, none, or this one failed to open already
-    m_autoTried = zoyi.first();
-    refreshPorts();
-    const int idx = m_ports->findData(zoyi.first());
-    if (idx >= 0)
-        m_ports->setCurrentIndex(idx);
-    startConnect(zoyi.first());
+    if (zoyi.size() == 1 && zoyi.first() != m_autoTried) {
+        m_autoTried = zoyi.first();
+        refreshPorts();
+        const int idx = m_ports->findData(zoyi.first());
+        if (idx >= 0)
+            m_ports->setCurrentIndex(idx);
+        startConnect(zoyi.first());
+        return;
+    }
+    if (!m_lastPort.isEmpty() && ScpiClient::isNetworkTarget(m_lastPort)) {
+        if (m_netReClock.isValid() && m_netReClock.elapsed() < 3000)
+            return;
+        m_netReClock.start();
+        startConnect(m_lastPort);
+        return;
+    }
 }
 
 void MainWindow::refreshPorts()
