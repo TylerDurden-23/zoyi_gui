@@ -71,6 +71,7 @@ struct DeviceCaps {
     bool bodeCtl = false; // BODE:ACT / BODE:CONT (sweep started and set up from here)
     bool peak = false;  // WAV:POIN:MODE PEAK (min/max decimation, 0.18.0)
     bool frame = false; // WAV:FRAMe? (batch 11 item 1)
+    bool view = false;  // WAV:VIEW? (min/max preview that releases the lease immediately)
     bool env = false;   // WAV:ENVelope? (whole-record min/max envelope)
     bool meas = false;  // WAV:MEASure? (firmware readouts for decimated windows)
     bool done = false;
@@ -96,6 +97,7 @@ struct DeviceCaps {
         spec = data.contains(QLatin1String("SPEC"));
         bode = data.contains(QLatin1String("BODE"));
         bodeCtl = data.contains(QLatin1String("BODECTL"));
+        view = data.contains(QLatin1String("VIEW"));
     }
 };
 Q_DECLARE_METATYPE(DeviceCaps)

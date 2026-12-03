@@ -124,8 +124,8 @@ Turn on **Settings → Wireless Module → Power** and **Wi-Fi SCPI** on the met
 
 Recent wireless targets are saved in the port dropdown for one-click reconnect. On a
 wireless link, switching between Scope, DMM and Generator keeps the session open without
-reconnecting. Live wireless frames are capped at 1000 points per channel to keep the
-update rate responsive.
+reconnecting. Live wireless frames are capped at 400 points per channel (using `WAV:VIEW?`
+when supported) and background polling is throttled to keep the update rate responsive.
 
 ## MCP server
 

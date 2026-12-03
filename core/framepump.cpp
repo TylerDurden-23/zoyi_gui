@@ -92,16 +92,27 @@ void FramePump::setPoints(int points)
     m_points = qMax(0, points); // applied at the next context send
 }
 
+bool FramePump::wireless() const
+{
+    return m_client && m_client->isWireless();
+}
+
 int FramePump::watchdogMs() const
 {
-    return (m_client && m_client->isWireless()) ? 10000 : 4000;
+    return wireless() ? 10000 : 4000;
 }
 
 int FramePump::effectivePoints() const
 {
-    if (m_client && m_client->isWireless())
-        return m_points > 0 ? qMin(m_points, 1000) : 1000;
+    if (wireless())
+        return m_points > 0 ? qMin(m_points, 400) : 400;
     return m_points;
+}
+
+bool FramePump::measDue() const
+{
+    const int gapMs = wireless() ? 600 : 250;
+    return !m_measClock.isValid() || m_measClock.elapsed() >= gapMs;
 }
 
 void FramePump::start()
@@ -140,6 +151,8 @@ void FramePump::start()
     m_recPending = 0;
     m_frames = 0;
     m_rate.start();
+    m_statTimer.setInterval(wireless() ? 1000 : 500);
+    m_refresh.setInterval(wireless() ? 3000 : 1500);
     m_statTimer.start();
     // Full state read and capability probe first (pump lane, quiet).
     // A missing query answers NAN and pushes -113: *CLS clears those so a
@@ -379,13 +392,26 @@ void FramePump::kickCycle()
     m_cycle = WaveFrame{};
     m_cycle.snapMs = QDateTime::currentMSecsSinceEpoch();
     m_cycleCh = -1;
+    m_cycleUsedView = false;
     m_cycleStopwatch.restart();
     m_watchdog.start(watchdogMs());
-    m_client->submit(QStringLiteral("WAV:SNAP"), 0, false, false, true);
-    if (m_caps.frame && !m_rolling)
+    const bool useView = wireless() && m_caps.view && !m_rolling && m_running
+                         && m_winCount > effectivePoints()
+                         && !(m_caps.meas && m_settle == 0 && measDue());
+    if (useView) {
+        // WAV:VIEW? stages min/max pairs and releases the record lease immediately so
+        // the meter keeps acquiring while the block transfers over Wi-Fi/BLE.
+        m_cycleUsedView = true;
+        m_client->submit(QStringLiteral("WAV:VIEW? %1").arg(qBound(100, effectivePoints(), 1024)),
+                         cookie(CFram, 0), true, true, true);
+    } else if (m_caps.frame && !m_rolling) {
+        if (!wireless())
+            m_client->submit(QStringLiteral("WAV:SNAP"), 0, false, false, true);
         m_client->submit(QStringLiteral("WAV:FRAM?"), cookie(CFram, 0), true, true, true);
-    else
+    } else {
+        m_client->submit(QStringLiteral("WAV:SNAP"), 0, false, false, true);
         m_client->submit(QStringLiteral("WAV:SEQ?"), cookie(SSeq, 0), true, false, true);
+    }
 }
 
 void FramePump::capsDone()
@@ -1096,8 +1122,9 @@ void FramePump::handleFrameBlock(const QByteArray &data)
                           .arg(m_nanSkips));
         m_nanSkips = 0;
         if (seq != m_seq) {
+            const int slowMs = wireless() ? 2500 : 500;
             if (m_running
-                && (waited || (m_newSeqClock.isValid() && m_newSeqClock.elapsed() >= 500)))
+                && (waited || (m_newSeqClock.isValid() && m_newSeqClock.elapsed() >= slowMs)))
                 m_ovDue = true;
             m_newSeqClock.restart();
         }
@@ -1304,8 +1331,7 @@ void FramePump::frameDone()
         m_client->submit(QStringLiteral("TRIG:STAT?"), cookie(RStat, 0), true, false,
                          true);
     }
-    if (m_caps.meas && !m_rolling && m_cycle.settled
-        && (!m_measClock.isValid() || m_measClock.elapsed() >= 250)) {
+    if (m_caps.meas && !m_rolling && !m_cycleUsedView && m_cycle.settled && measDue()) {
         bool any = false;
         for (int i = 0; i < 2; ++i) {
             if (!m_chOn[i] || !m_cycle.ch[i].valid || m_cycle.ch[i].stride <= 1)
@@ -1998,7 +2024,8 @@ bool FramePump::applyTrigPoll(int idx, const QString &answer)
 
 void FramePump::pollTick()
 {
-    if (!m_active || !m_client || m_pollClock.elapsed() < kPollGapMs)
+    const int gapMs = wireless() ? 300 : kPollGapMs;
+    if (!m_active || !m_client || m_pollClock.elapsed() < gapMs)
         return;
     m_pollClock.restart();
     for (int n = 0; n < DeviceState::kPollCount && !pollServed(m_pollIdx); ++n)

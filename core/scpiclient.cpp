@@ -311,7 +311,7 @@ void ScpiClient::openPort(const QString &name)
         m_netPort = port;
         m_wsPath = path;
         m_timeoutMs = 4000;
-        m_depth = 1; // OpenOSC wireless bridge: wait for each reply before next query
+        m_depth = 4; // safe for ESP32-C3's 2048 B inbound queue; avoids serial round-trip stalls
         m_netConnecting = true;
         emit traffic(QStringLiteral(". connecting %1").arg(target));
         m_connectTimer.start(kConnectTimeoutMs);

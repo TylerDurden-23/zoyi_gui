@@ -1100,6 +1100,7 @@ void MainWindow::onOpened(const QString &port)
     m_capTries = 0;
     emit wantLatestRequest(4, QStringLiteral("SYST:CAP?"), false, QStringLiteral("cap"));
     m_capTimer->start();
+    m_modePoll->setInterval(ScpiClient::isNetworkTarget(port) ? 5000 : 2000);
     m_modePoll->start();
 }
 
