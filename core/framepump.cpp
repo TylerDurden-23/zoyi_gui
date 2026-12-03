@@ -195,24 +195,30 @@ void FramePump::start()
                                         "WAV:ENV? 100", "WAV:MEAS?"};
     for (int i = 0; i < 5; ++i)
         m_client->submit(QLatin1String(kCaps[i]), cookie(SCap, i), true, false, true);
-    // Keep the WAV:FRAM? / WAV:ENV? probes tiny instead of 128 KB if POIN was 0;
-    // sendSetup() restores WAV:POIN 0 and the screen window right after.
-    m_client->submit(QStringLiteral("WAV:STAR 1"), 0, false, false, true);
-    m_client->submit(QStringLiteral("WAV:STOP 100"), 0, false, false, true);
-    m_client->submit(QStringLiteral("WAV:POIN 100"), 0, false, false, true);
-    m_client->submit(QLatin1String(kCaps[5]), cookie(SCap, 5), true, true, true);
-    m_client->submit(QLatin1String(kCaps[6]), cookie(SCap, 6), true, true, true);
-    m_client->submit(QLatin1String(kCaps[7]), cookie(SCap, 7), true, false, true);
-    m_client->submit(QStringLiteral("*CLS"), 0, false, false, true);
+    if (!wireless()) {
+        // Keep the WAV:FRAM? / WAV:ENV? probes tiny instead of 128 KB if POIN was 0;
+        // sendSetup() restores WAV:POIN 0 and the screen window right after.
+        m_client->submit(QStringLiteral("WAV:STAR 1"), 0, false, false, true);
+        m_client->submit(QStringLiteral("WAV:STOP 100"), 0, false, false, true);
+        m_client->submit(QStringLiteral("WAV:POIN 100"), 0, false, false, true);
+        m_client->submit(QLatin1String(kCaps[5]), cookie(SCap, 5), true, true, true);
+        m_client->submit(QLatin1String(kCaps[6]), cookie(SCap, 6), true, true, true);
+        m_client->submit(QLatin1String(kCaps[7]), cookie(SCap, 7), true, false, true);
+        m_client->submit(QStringLiteral("*CLS"), 0, false, false, true);
+    }
     const int pts = effectivePoints();
     emit info(QStringLiteral(". pump start (%1 pts/ch cap)")
                   .arg(pts > 0 ? QString::number(pts)
                                : QStringLiteral("full window")));
-    // Which channels are displayed decides what gets read every cycle.
-    m_client->submit(QStringLiteral("CHAN1:DISP?"), cookie(SDisp, 1), true, false,
-                     false);
-    m_client->submit(QStringLiteral("CHAN2:DISP?"), cookie(SDisp, 2), true, false,
-                     false);
+    // On wireless, CHAN*:DISP? is queued once SYST:CAP? answers so slow timebases do not
+    // block behind redundant 20 s WAV:FRAM? / WAV:ENV? capability probes.
+    if (!wireless()) {
+        // Which channels are displayed decides what gets read every cycle.
+        m_client->submit(QStringLiteral("CHAN1:DISP?"), cookie(SDisp, 1), true, false,
+                         false);
+        m_client->submit(QStringLiteral("CHAN2:DISP?"), cookie(SDisp, 2), true, false,
+                         false);
+    }
     m_setupRetry.start(); // Recover if startup resync drops CHAN*:DISP?
 }
 
@@ -528,9 +534,27 @@ void FramePump::onText(qint64 cookieV, const QString &cmd, const QString &answer
                          &m_caps.peak, nullptr, nullptr, &m_caps.meas};
         if (ch >= 0 && ch < 8 && flags[ch])
             *flags[ch] = have;
-        if (ch == 3)
+        if (ch == 3) {
             m_caps.parseCap(answer);
-        if (++m_capGot == 8) {
+            if (wireless()) {
+                if (m_caps.cap) {
+                    // SYST:CAP? already reported WAVE/ENV/VIEW/MEAS: skip the slow startup
+                    // WAV:FRAM? / WAV:ENV? probes (which block for up to 201 s at slow timebases).
+                    m_capGot += 3;
+                } else {
+                    m_client->submit(QStringLiteral("WAV:STAR 1"), 0, false, false, true);
+                    m_client->submit(QStringLiteral("WAV:STOP 100"), 0, false, false, true);
+                    m_client->submit(QStringLiteral("WAV:POIN 100"), 0, false, false, true);
+                    m_client->submit(QStringLiteral("WAV:FRAM?"), cookie(SCap, 5), true, true, true);
+                    m_client->submit(QStringLiteral("WAV:ENV? 100"), cookie(SCap, 6), true, true, true);
+                    m_client->submit(QStringLiteral("WAV:MEAS?"), cookie(SCap, 7), true, false, true);
+                }
+                m_client->submit(QStringLiteral("*CLS"), 0, false, false, true);
+                m_client->submit(QStringLiteral("CHAN1:DISP?"), cookie(SDisp, 1), true, false, false);
+                m_client->submit(QStringLiteral("CHAN2:DISP?"), cookie(SDisp, 2), true, false, false);
+            }
+        }
+        if (++m_capGot >= 8 && !m_caps.done) {
             capsDone();
         }
         return;
