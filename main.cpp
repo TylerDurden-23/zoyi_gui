@@ -155,8 +155,9 @@ int main(int argc, char **argv)
     QApplication::setFont(theme::sansFont());
     app.setStyleSheet(theme::stylesheet());
 
-    // zoyi_gui [-v] [--mcp[=PORT]] [COMxx]  - -v mirrors console traffic to stderr; --mcp starts
-    // the MCP server (default port 8765); a port name auto-connects at startup.
+    // zoyi_gui [-v] [--mcp[=PORT]] [COMxx | ws://host[:5026]/scpi | tcp://host[:5025]]
+    // -v mirrors console traffic to stderr; --mcp starts the MCP server (default port 8765);
+    // a serial port or wireless target auto-connects at startup.
     QString autoPort;
     bool verbose = false;
     int mcpPort = 0;

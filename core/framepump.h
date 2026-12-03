@@ -213,6 +213,8 @@ private:
     bool dropRecord();
     void restartAfterBarrier(); // gen bumped by the caller: window or new cycle
     void resumeFromIdle();  // stopped -> running: screen window, cycles again
+    int watchdogMs() const;
+    int effectivePoints() const;
     static double ladderStep(double cur, int dir); // 1-2-5, 10 ns .. 20 s
 
     ScpiClient *m_client = nullptr;

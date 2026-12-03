@@ -92,6 +92,18 @@ void FramePump::setPoints(int points)
     m_points = qMax(0, points); // applied at the next context send
 }
 
+int FramePump::watchdogMs() const
+{
+    return (m_client && m_client->isWireless()) ? 10000 : 4000;
+}
+
+int FramePump::effectivePoints() const
+{
+    if (m_client && m_client->isWireless())
+        return m_points > 0 ? qMin(m_points, 1000) : 1000;
+    return m_points;
+}
+
 void FramePump::start()
 {
     if (!m_client || m_active)
@@ -158,9 +170,10 @@ void FramePump::start()
     m_client->submit(QLatin1String(kCaps[6]), cookie(SCap, 6), true, true, true);
     m_client->submit(QLatin1String(kCaps[7]), cookie(SCap, 7), true, false, true);
     m_client->submit(QStringLiteral("*CLS"), 0, false, false, true);
+    const int pts = effectivePoints();
     emit info(QStringLiteral(". pump start (%1 pts/ch cap)")
-                  .arg(m_points > 0 ? QString::number(m_points)
-                                    : QStringLiteral("full window")));
+                  .arg(pts > 0 ? QString::number(pts)
+                               : QStringLiteral("full window")));
     // Which channels are displayed decides what gets read every cycle.
     m_client->submit(QStringLiteral("CHAN1:DISP?"), cookie(SDisp, 1), true, false,
                      false);
@@ -233,7 +246,7 @@ void FramePump::resyncSetup()
     m_preCache[1].clear();
     m_client->submit(QStringLiteral("CHAN1:DISP?"), cookie(SDisp, 1), true, false, true);
     m_client->submit(QStringLiteral("CHAN2:DISP?"), cookie(SDisp, 2), true, false, true);
-    m_watchdog.start(4000);
+    m_watchdog.start(watchdogMs());
 }
 
 void FramePump::sendWindow(const QString &leadSet, bool ahead, bool checkRec)
@@ -277,7 +290,8 @@ void FramePump::sendWindow(const QString &leadSet, bool ahead, bool checkRec)
     // Windows that fit the cap are fetched raw (POIN 0, stride 1): sinc
     // reconstruction is only legal on raw samples, and the display never
     // zooms into decimated points (Architecture).
-    const int poin = m_winCount <= m_points ? 0 : m_points;
+    const int pts = effectivePoints();
+    const int poin = (pts > 0 && m_winCount > pts) ? pts : 0;
     m_winPoin = poin;
     if (!checkRec || poin > 0)
         m_client->submit(QStringLiteral("WAV:POIN %1").arg(poin), 0, false, false,
@@ -329,8 +343,9 @@ void FramePump::computeScreenWindow()
     // screen each side while that stays within the point cap, at least 16
     // raw samples (more than the 10-lobe kernel) otherwise.
     int margin = n / 2;
-    if (n + 2 * margin > m_points)
-        margin = qMax(16, (m_points - n) / 2);
+    const int pts = effectivePoints();
+    if (pts > 0 && n + 2 * margin > pts)
+        margin = qMax(16, (pts - n) / 2);
     const int first = qBound(1, start - margin, m_recN);
     const int last = qBound(first, start + n - 1 + margin, m_recN);
     m_winStart = first;
@@ -357,7 +372,7 @@ void FramePump::kickCycle()
             m_ovDue = true;
             m_client->submit(QStringLiteral("WAV:POIN 0"), 0, false, false, true);
             m_client->submit(QStringLiteral("WAV:PRE?"), cookie(SBase, 0), true, false, true);
-            m_watchdog.start(4000);
+            m_watchdog.start(watchdogMs());
             return;
         }
     }
@@ -365,7 +380,7 @@ void FramePump::kickCycle()
     m_cycle.snapMs = QDateTime::currentMSecsSinceEpoch();
     m_cycleCh = -1;
     m_cycleStopwatch.restart();
-    m_watchdog.start(4000);
+    m_watchdog.start(watchdogMs());
     m_client->submit(QStringLiteral("WAV:SNAP"), 0, false, false, true);
     if (m_caps.frame && !m_rolling)
         m_client->submit(QStringLiteral("WAV:FRAM?"), cookie(CFram, 0), true, true, true);
@@ -499,7 +514,7 @@ void FramePump::onText(qint64 cookieV, const QString &cmd, const QString &answer
     if (!current(cookieV))
         return;
     if (!m_idle)
-        m_watchdog.start(4000); // idle: only the status poll talks, no stall
+        m_watchdog.start(watchdogMs()); // idle: only the status poll talks, no stall
 
     if (step == SDisp) {
         m_chOn[ch - 1] = answer.startsWith(QLatin1Char('1')) || answer == QLatin1String("ON")
@@ -825,7 +840,7 @@ void FramePump::onRaw(qint64 cookieV, const QString &cmd, const QByteArray &data
     }
     if (!current(cookieV))
         return;
-    m_watchdog.start(4000);
+    m_watchdog.start(watchdogMs());
     const int step = int((cookieV >> 8) & 0xff);
     const int ch = int(cookieV & 0xff);
     if (step == CFram) {
@@ -921,7 +936,8 @@ void FramePump::readRoll(const QString &pre)
     const int n = qMin(count, screenN);
     m_winStart = count - n + 1;
     m_winCount = n;
-    m_winPoin = n <= m_points ? 0 : m_points;
+    const int pts = effectivePoints();
+    m_winPoin = (pts > 0 && n > pts) ? pts : 0;
     const double right = (1.0 - m_pos / 100.0) * 10.0 * m_scal;
     m_recT0 = right - double(count - 1) * m_baseInt;
     m_cyclePending = 0;
@@ -1532,7 +1548,7 @@ void FramePump::startRecordFetch(bool deep)
     if (!deep && m_recN > 0 && m_baseInt > 0.0 && m_caps.env) {
         m_client->submit(QStringLiteral("WAV:ENV? 400"), cookie(KEnv, 0), true, true,
                          true, key, true);
-        m_watchdog.start(4000);
+        m_watchdog.start(watchdogMs());
         return;
     }
     if (!deep && m_recN > 0 && m_baseInt > 0.0) {
@@ -1574,7 +1590,7 @@ void FramePump::startRecordFetch(bool deep)
             kickCycle();
             return;
         }
-        m_watchdog.start(4000);
+        m_watchdog.start(watchdogMs());
         return;
     }
     // Stopped deep fetch: STOP or SSet released the lease, and the stopped
@@ -1584,7 +1600,7 @@ void FramePump::startRecordFetch(bool deep)
     m_client->submit(QStringLiteral("WAV:SEQ?"), cookie(KSeq, 0), true, false, true, key,
                      true);
     // A chain that never answers must not stall the pump for good.
-    m_watchdog.start(4000);
+    m_watchdog.start(watchdogMs());
 }
 
 bool FramePump::dropRecord()

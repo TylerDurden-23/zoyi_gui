@@ -102,10 +102,30 @@ ZOYI meter is plugged in (at startup or later); with several, pick one. It
 never opens another device's serial port on its own, only a port named on
 the command line.
 
-You can also pass the port on the command line to connect straight away:
+You can also pass the port or wireless target on the command line to connect straight away:
 
     zoyi_gui COM5
-    zoyi_gui -v /dev/ttyACM0      (-v also prints the SCPI traffic)
+    zoyi_gui -v /dev/ttyACM0                  (-v also prints the SCPI traffic)
+    zoyi_gui ws://openosc.local:5026/scpi     (Wi-Fi WebSocket, low-latency STA)
+    zoyi_gui tcp://192.168.4.1:5025           (Wi-Fi raw TCP or BLE bridge)
+
+### Wireless Module (Wi-Fi and Bluetooth LE)
+
+The app supports OpenOSC's optional [ESP32-C3 Wireless Module](https://github.com/bve/OpenOSC/blob/main/src/esp32c3/README.md).
+Turn on **Settings → Wireless Module → Power** and **Wi-Fi SCPI** on the meter, then pick
+**Wireless...** from the port dropdown (or **... → Connect wireless...**):
+
+- **WebSocket (port 5026, default):** connects to `ws://<host>:5026/scpi` (for example
+  `openosc.local` or `192.168.4.1` in AP mode). Recommended for Wi-Fi, as it enables the
+  ESP32-C3's low-latency Wi-Fi mode in Station mode.
+- **Raw TCP (port 5025):** connects to `tcp://<host>:5025`. Works with both Wi-Fi SCPI
+  and OpenOSC's Bluetooth LE bridge (`python src/esp32c3/ble_scpi.py OpenOSC-xxxxxx`,
+  then connect to `127.0.0.1:5025`).
+
+Recent wireless targets are saved in the port dropdown for one-click reconnect. On a
+wireless link, switching between Scope, DMM and Generator keeps the session open without
+reconnecting. Live wireless frames are capped at 1000 points per channel to keep the
+update rate responsive.
 
 ## MCP server
 

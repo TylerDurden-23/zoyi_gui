@@ -97,6 +97,7 @@ private:
     class QAction *m_autoReAct = nullptr;
     class QAction *m_parAct = nullptr; // SYST:PAR ON: mode changes keep the link (OpenOSC 0.22.10+)
     class QAction *m_allPortsAct = nullptr; // list every serial port, not only ZOYI meters
+    class QAction *m_wirelessAct = nullptr; // OpenOSC ESP32-C3 Wireless Module (TCP / WebSocket)
     bool m_parallel = false;  // SYST:PAR? answered 1 on this link
     bool m_parTried = false;  // SYST:PAR ON sent on this link
     bool m_parOurs = false;   // ours (kept over auto-reconnects): only then does Disconnect turn it off
@@ -117,8 +118,11 @@ private:
     void saveScreenshot(const QByteArray &bmp);
     // CSV save of the shown frame (whole = false) or the whole record.
     void saveCsv(bool whole);
-    // Device info dialog (IDN, PERF, MEM, BOOT, STAL, clock).
+    // Device info dialog (IDN, PERF, MEM, BOOT, STAL, clock, wireless).
     void showDeviceInfo();
+    void showWirelessDialog();
+    void rememberWirelessTarget(const QString &target);
+    void startConnect(const QString &target);
     class QDialog *m_info = nullptr;
     QList<QLabel *> m_infoVals;
     // 5/6: meter mode (SYST:MODE?) picks the page: scope, DMM or generator.
@@ -167,10 +171,13 @@ private:
     QThread *m_thread = nullptr;
     bool m_verbose = false;
     bool m_online = false;
+    bool m_connecting = false; // async TCP/WebSocket connect in flight
     QString m_port;
     QString m_idn; // *IDN? of this link
     QString m_autoTried; // autoConnect opened it once and it is still listed: not again
     QString m_cliPort; // named on the command line: listed and opened even if not a ZOYI port
+    QStringList m_wirelessTargets; // saved recent wireless targets (ws:// / tcp://)
+    QElapsedTimer m_netReClock; // rate-limit wireless auto-reconnect retries
     McpServer *m_mcp = nullptr;
     class QAction *m_mcpAct = nullptr;
     qint64 m_cookie = 0;

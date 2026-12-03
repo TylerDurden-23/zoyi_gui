@@ -1,10 +1,128 @@
 #include "scpiclient.h"
 
+#include <QCryptographicHash>
+#include <QRandomGenerator>
 #include <QSerialPortInfo>
+#include <QUrl>
+
+namespace {
+
+constexpr quint16 kDefaultTcpPort = 5025;
+constexpr quint16 kDefaultWsPort = 5026;
+constexpr int kWsMaxClientFrame = 1024; // ESP32-C3 ScpiWebSocket input buffer
+constexpr int kConnectTimeoutMs = 5000;
+
+} // namespace
+
+bool ScpiClient::isNetworkTarget(const QString &target)
+{
+    return target.startsWith(QLatin1String("tcp://"), Qt::CaseInsensitive)
+           || target.startsWith(QLatin1String("ws://"), Qt::CaseInsensitive);
+}
+
+QString ScpiClient::normalizeTarget(const QString &raw)
+{
+    const QString s = raw.trimmed();
+    if (s.isEmpty())
+        return s;
+    if (isNetworkTarget(s)) {
+        const QUrl u(s);
+        const QString scheme = u.scheme().toLower();
+        const QString host = u.host();
+        if (host.isEmpty())
+            return s;
+        const QString hostFmt = host.contains(QLatin1Char(':'))
+                                    ? QStringLiteral("[%1]").arg(host)
+                                    : host;
+        if (scheme == QLatin1String("ws")) {
+            const int port = u.port(kDefaultWsPort);
+            QString path = u.path();
+            if (path.isEmpty() || path == QLatin1String("/"))
+                path = QStringLiteral("/scpi");
+            return QStringLiteral("ws://%1:%2%3").arg(hostFmt).arg(port).arg(path);
+        }
+        const int port = u.port(kDefaultTcpPort);
+        return QStringLiteral("tcp://%1:%2").arg(hostFmt).arg(port);
+    }
+    // Shorthand "<host>:<port>" on the command line (never a Unix path or bare COM port).
+    if (!s.startsWith(QLatin1Char('/')) && !s.contains(QLatin1String("://"))) {
+        const int colon = s.lastIndexOf(QLatin1Char(':'));
+        if (colon > 0 && colon + 1 < s.size()) {
+            bool ok = false;
+            const int port = s.mid(colon + 1).toInt(&ok);
+            if (ok && port > 0 && port <= 65535) {
+                QString host = s.left(colon);
+                if (host.startsWith(QLatin1Char('[')) && host.endsWith(QLatin1Char(']')))
+                    host = host.mid(1, host.size() - 2);
+                if (!host.isEmpty()) {
+                    const QString hostFmt = host.contains(QLatin1Char(':'))
+                                                ? QStringLiteral("[%1]").arg(host)
+                                                : host;
+                    if (port == kDefaultWsPort)
+                        return QStringLiteral("ws://%1:%2/scpi").arg(hostFmt).arg(port);
+                    return QStringLiteral("tcp://%1:%2").arg(hostFmt).arg(port);
+                }
+            }
+        }
+    }
+    return s;
+}
+
+QString ScpiClient::formatTargetLabel(const QString &target)
+{
+    Transport tr = Transport::Serial;
+    QString host;
+    quint16 port = 0;
+    QString path;
+    if (!parseNetworkTarget(target, tr, host, port, path))
+        return target;
+    const QString hostFmt = host.contains(QLatin1Char(':'))
+                                ? QStringLiteral("[%1]").arg(host)
+                                : host;
+    return QStringLiteral("Wireless (%1) - %2:%3")
+        .arg(tr == Transport::WebSocket ? QStringLiteral("WS") : QStringLiteral("TCP"),
+             hostFmt)
+        .arg(port);
+}
+
+bool ScpiClient::parseNetworkTarget(const QString &target, Transport &tr,
+                                    QString &host, quint16 &port, QString &path)
+{
+    if (!isNetworkTarget(target))
+        return false;
+    const QUrl u(target);
+    const QString scheme = u.scheme().toLower();
+    host = u.host();
+    if (host.isEmpty())
+        return false;
+    if (scheme == QLatin1String("ws")) {
+        const int p = u.port(kDefaultWsPort);
+        if (p <= 0 || p > 65535)
+            return false;
+        tr = Transport::WebSocket;
+        port = quint16(p);
+        path = u.path();
+        if (path.isEmpty() || path == QLatin1String("/"))
+            path = QStringLiteral("/scpi");
+        return true;
+    }
+    if (scheme == QLatin1String("tcp")) {
+        const int p = u.port(kDefaultTcpPort);
+        if (p <= 0 || p > 65535)
+            return false;
+        tr = Transport::Tcp;
+        port = quint16(p);
+        path.clear();
+        return true;
+    }
+    return false;
+}
 
 ScpiClient::ScpiClient(QObject *parent)
     : QObject(parent)
     , m_port(this)
+    , m_sock(this)
+    , m_connectTimer(this)
     , m_timer(this)
     , m_dtrTimer(this)
     , m_resyncTimer(this) // parented: it must follow moveToThread
@@ -13,6 +131,15 @@ ScpiClient::ScpiClient(QObject *parent)
     connect(&m_port, &QSerialPort::readyRead, this, &ScpiClient::onReadyRead);
     connect(&m_port, &QSerialPort::bytesWritten, this, &ScpiClient::onBytesWritten);
     connect(&m_port, &QSerialPort::errorOccurred, this, &ScpiClient::onError);
+
+    connect(&m_sock, &QTcpSocket::connected, this, &ScpiClient::onSockConnected);
+    connect(&m_sock, &QTcpSocket::disconnected, this, &ScpiClient::onSockDisconnected);
+    connect(&m_sock, &QTcpSocket::readyRead, this, &ScpiClient::onSockReadyRead);
+    connect(&m_sock, &QTcpSocket::bytesWritten, this, &ScpiClient::onBytesWritten);
+    connect(&m_sock, &QAbstractSocket::errorOccurred, this, &ScpiClient::onSockError);
+
+    m_connectTimer.setSingleShot(true);
+    connect(&m_connectTimer, &QTimer::timeout, this, &ScpiClient::onConnectTimeout);
 
     m_timer.setSingleShot(true);
     connect(&m_timer, &QTimer::timeout, this, &ScpiClient::onTimeout);
@@ -25,7 +152,7 @@ ScpiClient::ScpiClient(QObject *parent)
     m_aliveTimer.start();
     m_resyncTimer.setSingleShot(true);
     connect(&m_resyncTimer, &QTimer::timeout, this, [this] {
-        if (!m_resync || !m_port.isOpen())
+        if (!m_resync || !isTransportOpen())
             return;
         // Gone from the port list, silent past the longest firmware wait, or 5 probes
         // answered without the marker. Silent probes don't count: FRAM?/ENV? in RUN hold the
@@ -52,29 +179,112 @@ ScpiClient::ScpiClient(QObject *parent)
 
 ScpiClient::~ScpiClient()
 {
+    closeTransport();
+}
+
+bool ScpiClient::isTransportOpen() const
+{
+    if (m_transport == Transport::Serial)
+        return m_port.isOpen();
+    if (m_transport == Transport::WebSocket)
+        return m_sock.state() == QAbstractSocket::ConnectedState && m_wsReady;
+    return m_sock.state() == QAbstractSocket::ConnectedState;
+}
+
+bool ScpiClient::isConnecting() const
+{
+    if (m_transport == Transport::Serial)
+        return false;
+    return m_netConnecting;
+}
+
+QString ScpiClient::transportError() const
+{
+    return m_transport == Transport::Serial ? m_port.errorString() : m_sock.errorString();
+}
+
+qint64 ScpiClient::transportBytesToWrite() const
+{
+    return m_transport == Transport::Serial ? m_port.bytesToWrite() : m_sock.bytesToWrite();
+}
+
+void ScpiClient::closeTransport()
+{
+    m_connectTimer.stop();
+    m_netConnecting = false;
     if (m_port.isOpen())
         m_port.close();
+    if (m_sock.state() != QAbstractSocket::UnconnectedState) {
+        if (m_transport == Transport::WebSocket && m_wsReady
+            && m_sock.state() == QAbstractSocket::ConnectedState) {
+            const QByteArray code("\x03\xe8", 2); // 1000 Normal Closure
+            m_sock.write(makeWsFrame(0x08, code));
+            m_sock.flush();
+        }
+        m_sock.abort();
+    }
+    m_wsReady = false;
+    m_wsRx.clear();
+    m_wsAccept.clear();
+}
+
+QByteArray ScpiClient::makeWsFrame(quint8 opcode, const QByteArray &payload)
+{
+    QByteArray out;
+    const quint64 len = quint64(payload.size());
+    out.reserve(int(len) + 14);
+    out.append(char(0x80 | (opcode & 0x0F))); // FIN=1
+    if (len < 126) {
+        out.append(char(0x80 | len)); // MASK=1
+    } else if (len <= 65535) {
+        out.append(char(0x80 | 126));
+        out.append(char((len >> 8) & 0xFF));
+        out.append(char(len & 0xFF));
+    } else {
+        out.append(char(0x80 | 127));
+        for (int shift = 56; shift >= 0; shift -= 8)
+            out.append(char((len >> shift) & 0xFF));
+    }
+    const quint32 maskVal = QRandomGenerator::global()->generate();
+    const char mask[4] = {
+        char((maskVal >> 24) & 0xFF),
+        char((maskVal >> 16) & 0xFF),
+        char((maskVal >> 8) & 0xFF),
+        char(maskVal & 0xFF)
+    };
+    out.append(mask, 4);
+    for (int i = 0; i < payload.size(); ++i)
+        out.append(char(payload.at(i) ^ mask[i & 3]));
+    return out;
+}
+
+qint64 ScpiClient::writeWire(const QByteArray &bytes)
+{
+    if (m_transport == Transport::Serial)
+        return m_port.write(bytes);
+    if (m_transport == Transport::Tcp)
+        return m_sock.write(bytes);
+    // WebSocket: keep each client frame <= 1024 bytes (ESP32-C3 input buffer).
+    QByteArray framed;
+    framed.reserve(bytes.size() + 16);
+    for (int pos = 0; pos < bytes.size(); pos += kWsMaxClientFrame) {
+        const QByteArray chunk = bytes.mid(pos, kWsMaxClientFrame);
+        framed += makeWsFrame(0x02, chunk); // Binary frame
+    }
+    if (framed.isEmpty())
+        return 0;
+    return m_sock.write(framed);
 }
 
 void ScpiClient::openPort(const QString &name)
 {
-    if (m_port.isOpen()) {
-        if (m_port.portName() == name)
+    const QString target = normalizeTarget(name);
+    if (isTransportOpen() || isConnecting()) {
+        if (m_target == target)
             return;
         closePort();
     }
-    m_port.setPortName(name);
-    m_port.setBaudRate(QSerialPort::Baud115200);
-    m_port.setDataBits(QSerialPort::Data8);
-    m_port.setParity(QSerialPort::NoParity);
-    m_port.setStopBits(QSerialPort::OneStop);
-    m_port.setFlowControl(QSerialPort::NoFlowControl);
-    if (!m_port.open(QSerialPort::ReadWrite)) {
-        emit traffic(QStringLiteral("! open %1 failed: %2")
-                         .arg(name, m_port.errorString()));
-        emit failed(tr("open %1: %2").arg(name, m_port.errorString()));
-        return;
-    }
+    m_target = target;
     // Tasks posted while the link was closed belong to the old one.
     ++m_openGen;
     m_errorClock.invalidate();
@@ -84,12 +294,299 @@ void ScpiClient::openPort(const QString &name)
     m_queue.clear();
     m_pumpQ.clear();
     m_inflight.clear();
+    m_rx.clear();
+    m_wsRx.clear();
+    m_wsAccept.clear();
+    m_wsReady = false;
     m_wireQueued = 0;
     m_wireDone = 0;
+
+    Transport tr = Transport::Serial;
+    QString host;
+    quint16 port = 0;
+    QString path;
+    if (parseNetworkTarget(target, tr, host, port, path)) {
+        m_transport = tr;
+        m_netHost = host;
+        m_netPort = port;
+        m_wsPath = path;
+        m_timeoutMs = 4000;
+        m_depth = 1; // OpenOSC wireless bridge: wait for each reply before next query
+        m_netConnecting = true;
+        emit traffic(QStringLiteral(". connecting %1").arg(target));
+        m_connectTimer.start(kConnectTimeoutMs);
+        m_sock.connectToHost(host, port);
+        return;
+    }
+
+    m_transport = Transport::Serial;
+    m_timeoutMs = 1500;
+    m_depth = 8;
+    m_port.setPortName(target);
+    m_port.setBaudRate(QSerialPort::Baud115200);
+    m_port.setDataBits(QSerialPort::Data8);
+    m_port.setParity(QSerialPort::NoParity);
+    m_port.setStopBits(QSerialPort::OneStop);
+    m_port.setFlowControl(QSerialPort::NoFlowControl);
+    if (!m_port.open(QSerialPort::ReadWrite)) {
+        emit traffic(QStringLiteral("! open %1 failed: %2")
+                         .arg(target, m_port.errorString()));
+        emit failed(tr("open %1: %2").arg(target, m_port.errorString()));
+        return;
+    }
     // CDC link: tell the device the host is present, let it settle, then
     // drop anything it sent in the meantime.
     m_port.setDataTerminalReady(true);
     m_dtrTimer.start(200);
+}
+
+void ScpiClient::onSockConnected()
+{
+    if (m_transport == Transport::Serial || !m_netConnecting)
+        return;
+    m_sock.setSocketOption(QAbstractSocket::LowDelayOption, 1);
+    m_sock.setSocketOption(QAbstractSocket::KeepAliveOption, 1);
+    if (m_transport == Transport::WebSocket) {
+        sendWsHandshake();
+        return;
+    }
+    m_netConnecting = false;
+    m_connectTimer.stop();
+    m_lastRx.start();
+    m_wireQueued = 0;
+    m_wireDone = 0;
+    emit traffic(QStringLiteral(". link up %1 (raw TCP)").arg(m_target));
+    emit opened(m_target);
+    pump();
+}
+
+void ScpiClient::sendWsHandshake()
+{
+    QByteArray rawKey(16, Qt::Uninitialized);
+    for (int i = 0; i < 4; ++i) {
+        const quint32 r = QRandomGenerator::global()->generate();
+        rawKey[i * 4 + 0] = char((r >> 24) & 0xFF);
+        rawKey[i * 4 + 1] = char((r >> 16) & 0xFF);
+        rawKey[i * 4 + 2] = char((r >> 8) & 0xFF);
+        rawKey[i * 4 + 3] = char(r & 0xFF);
+    }
+    const QByteArray key = rawKey.toBase64();
+    m_wsAccept = QCryptographicHash::hash(
+                     key + QByteArrayLiteral("258EAFA5-E914-47DA-95CA-C5AB0DC85B11"),
+                     QCryptographicHash::Sha1)
+                     .toBase64();
+    const QString hostHdr = m_netHost.contains(QLatin1Char(':'))
+                                ? QStringLiteral("[%1]:%2").arg(m_netHost).arg(m_netPort)
+                                : QStringLiteral("%1:%2").arg(m_netHost).arg(m_netPort);
+    // Native client: omit Origin and Sec-WebSocket-Protocol (OpenOSC ScpiWebSocket).
+    const QByteArray req = QStringLiteral(
+                               "GET %1 HTTP/1.1\r\n"
+                               "Host: %2\r\n"
+                               "Upgrade: websocket\r\n"
+                               "Connection: Upgrade\r\n"
+                               "Sec-WebSocket-Key: %3\r\n"
+                               "Sec-WebSocket-Version: 13\r\n"
+                               "\r\n")
+                               .arg(m_wsPath, hostHdr, QString::fromLatin1(key))
+                               .toLatin1();
+    const qint64 written = m_sock.write(req);
+    if (written < 0) {
+        const QString err = m_sock.errorString();
+        m_losing = true;
+        closeTransport();
+        m_losing = false;
+        emit traffic(QStringLiteral("! WebSocket handshake write failed: %1").arg(err));
+        emit failed(tr("connect %1: %2").arg(m_target, err));
+    } else {
+        m_wireQueued += written;
+    }
+}
+
+void ScpiClient::handleWsHandshake()
+{
+    const int end = m_wsRx.indexOf("\r\n\r\n");
+    if (end < 0) {
+        if (m_wsRx.size() > 8192) {
+            m_losing = true;
+            closeTransport();
+            m_losing = false;
+            emit traffic(QStringLiteral("! WebSocket handshake too large"));
+            emit failed(tr("connect %1: invalid WebSocket response").arg(m_target));
+        }
+        return;
+    }
+    const QByteArray head = m_wsRx.left(end);
+    m_wsRx.remove(0, end + 4);
+    const QList<QByteArray> lines = head.split('\n');
+    const QString statusLine = lines.isEmpty() ? QString() : QString::fromLatin1(lines.first()).trimmed();
+    const int statusCode = statusLine.section(QLatin1Char(' '), 1, 1).toInt();
+    if (statusCode != 101) {
+        m_losing = true;
+        closeTransport();
+        m_losing = false;
+        const QString msg = statusCode == 409
+                                ? tr("Another wireless SCPI client is connected (HTTP 409)")
+                            : statusCode == 403
+                                ? tr("WebSocket origin rejected (HTTP 403)")
+                                : tr("WebSocket handshake failed (%1)").arg(statusLine);
+        emit traffic(QStringLiteral("! %1").arg(msg));
+        emit failed(msg);
+        return;
+    }
+    QByteArray accept;
+    for (int i = 1; i < lines.size(); ++i) {
+        const QByteArray line = lines.at(i).trimmed();
+        const int colon = line.indexOf(':');
+        if (colon > 0 && line.left(colon).trimmed().toLower() == QByteArrayLiteral("sec-websocket-accept")) {
+            accept = line.mid(colon + 1).trimmed();
+            break;
+        }
+    }
+    if (accept != m_wsAccept) {
+        m_losing = true;
+        closeTransport();
+        m_losing = false;
+        emit traffic(QStringLiteral("! WebSocket handshake: bad Sec-WebSocket-Accept"));
+        emit failed(tr("connect %1: bad WebSocket accept key").arg(m_target));
+        return;
+    }
+    m_wsReady = true;
+    m_netConnecting = false;
+    m_connectTimer.stop();
+    m_lastRx.start();
+    emit traffic(QStringLiteral(". link up %1 (WebSocket)").arg(m_target));
+    emit opened(m_target);
+    if (!m_wsRx.isEmpty() && drainWsFrames())
+        processRx(true);
+    pump();
+}
+
+bool ScpiClient::drainWsFrames()
+{
+    bool gotData = false;
+    while (m_wsRx.size() >= 2) {
+        const quint8 b0 = quint8(m_wsRx.at(0));
+        const quint8 b1 = quint8(m_wsRx.at(1));
+        const quint8 op = b0 & 0x0F;
+        const bool masked = (b1 & 0x80) != 0;
+        quint64 len = b1 & 0x7F;
+        int hdr = 2;
+        if (len == 126) {
+            if (m_wsRx.size() < 4)
+                break;
+            len = (quint64(quint8(m_wsRx.at(2))) << 8) | quint8(m_wsRx.at(3));
+            hdr = 4;
+        } else if (len == 127) {
+            if (m_wsRx.size() < 10)
+                break;
+            len = 0;
+            for (int i = 0; i < 8; ++i)
+                len = (len << 8) | quint8(m_wsRx.at(2 + i));
+            hdr = 10;
+        }
+        if (len > 16ULL * 1024ULL * 1024ULL) {
+            linkLost(tr("WebSocket frame too large"));
+            return false;
+        }
+        const int maskBytes = masked ? 4 : 0;
+        if (qint64(m_wsRx.size()) < qint64(hdr) + maskBytes + qint64(len))
+            break;
+        QByteArray payload = m_wsRx.mid(hdr + maskBytes, int(len));
+        if (masked) {
+            const char *m = m_wsRx.constData() + hdr;
+            for (int i = 0; i < payload.size(); ++i)
+                payload[i] = char(payload.at(i) ^ m[i & 3]);
+        }
+        m_wsRx.remove(0, hdr + maskBytes + int(len));
+        if (op == 0x0 || op == 0x1 || op == 0x2) {
+            if (!payload.isEmpty()) {
+                m_rx += payload;
+                gotData = true;
+            }
+        } else if (op == 0x9) { // Ping -> Pong
+            const QByteArray pong = makeWsFrame(0x0A, payload);
+            const qint64 w = m_sock.write(pong);
+            if (w > 0)
+                m_wireQueued += w;
+        } else if (op == 0x8) { // Close
+            quint16 code = 0;
+            if (payload.size() >= 2)
+                code = quint16((quint16(quint8(payload.at(0))) << 8) | quint8(payload.at(1)));
+            linkLost(code ? tr("WebSocket closed (%1)").arg(code) : tr("WebSocket closed by meter"));
+            return false;
+        }
+    }
+    return gotData;
+}
+
+void ScpiClient::onSockReadyRead()
+{
+    if (m_transport == Transport::Serial)
+        return;
+    const QByteArray in = m_sock.readAll();
+    if (!in.isEmpty()) {
+        m_lastRx.start();
+        alive();
+    }
+    if (m_transport == Transport::WebSocket) {
+        m_wsRx += in;
+        if (!m_wsReady) {
+            handleWsHandshake();
+            return;
+        }
+        const bool gotData = drainWsFrames();
+        if (!isTransportOpen())
+            return;
+        if (gotData)
+            processRx(true);
+        return;
+    }
+    m_rx += in;
+    processRx(!in.isEmpty());
+}
+
+void ScpiClient::onSockDisconnected()
+{
+    if (m_losing || m_transport == Transport::Serial)
+        return;
+    if (m_netConnecting) {
+        m_losing = true;
+        closeTransport();
+        m_losing = false;
+        emit traffic(QStringLiteral("! %1: connection closed during handshake").arg(m_target));
+        emit failed(tr("connect %1: connection closed (another wireless client may be active)").arg(m_target));
+        return;
+    }
+    linkLost(tr("remote closed the connection"));
+}
+
+void ScpiClient::onSockError(QAbstractSocket::SocketError error)
+{
+    Q_UNUSED(error);
+    if (m_losing || m_transport == Transport::Serial)
+        return;
+    const QString err = m_sock.errorString();
+    if (m_netConnecting) {
+        m_losing = true;
+        closeTransport();
+        m_losing = false;
+        emit traffic(QStringLiteral("! connect %1 failed: %2").arg(m_target, err));
+        emit failed(tr("connect %1: %2").arg(m_target, err));
+        return;
+    }
+    if (isTransportOpen())
+        linkLost(err);
+}
+
+void ScpiClient::onConnectTimeout()
+{
+    if (!m_netConnecting)
+        return;
+    m_losing = true;
+    closeTransport();
+    m_losing = false;
+    emit traffic(QStringLiteral("! connect %1 timed out").arg(m_target));
+    emit failed(tr("connect %1: timed out").arg(m_target));
 }
 
 void ScpiClient::afterDtr()
@@ -107,9 +604,10 @@ void ScpiClient::closePort()
     if (m_losing)
         return;
     m_losing = true; // close() on a dead port can raise errors: onError must not re-enter
-    const bool wasOpen = m_port.isOpen();
+    const bool wasOpen = isTransportOpen() || isConnecting();
     m_timer.stop();
     m_dtrTimer.stop();
+    m_connectTimer.stop();
     m_resyncTimer.stop();
     m_resync = false;
     m_queue.clear();
@@ -117,7 +615,7 @@ void ScpiClient::closePort()
     m_inflight.clear();
     m_rx.clear();
     if (wasOpen) {
-        m_port.close(); // no clear(): it errors on a dead port
+        closeTransport(); // no clear(): it errors on a dead port
         emit traffic(QStringLiteral(". link down"));
     }
     m_losing = m_closing = false;
@@ -162,7 +660,7 @@ void ScpiClient::writeFailed()
     if (!gone && !writesFailing())
         return;
     QTimer::singleShot(0, this, [this, gen = m_openGen, gone] {
-        if (gen == m_openGen && m_port.isOpen() && (gone || writesFailing())) // not revived meanwhile
+        if (gen == m_openGen && isTransportOpen() && (gone || writesFailing())) // not revived meanwhile
             linkLost(tr("writes keep failing"));
     });
 }
@@ -179,6 +677,8 @@ void ScpiClient::alive()
 
 bool ScpiClient::portListed() const
 {
+    if (m_transport != Transport::Serial)
+        return m_sock.state() == QAbstractSocket::ConnectedState;
     for (const auto &p : QSerialPortInfo::availablePorts())
         if (p.portName() == m_port.portName())
             return true;
@@ -205,13 +705,13 @@ void ScpiClient::dropPumpWork()
 void ScpiClient::checkAlive()
 {
     // Silent past the longest firmware wait: dead even when the OS keeps the handle.
-    if (m_port.isOpen() && !m_dtrTimer.isActive() && m_lastRx.isValid() && m_lastRx.elapsed() > kSilentMs)
+    if (isTransportOpen() && !m_dtrTimer.isActive() && m_lastRx.isValid() && m_lastRx.elapsed() > kSilentMs)
         linkLost(tr("no answer from the meter"));
 }
 
 void ScpiClient::leaveThenClose(const QString &cmd)
 {
-    if (!m_port.isOpen())
+    if (!isTransportOpen())
         return;
     m_queue.clear(); // nothing queued (a SYST:PAR ON, pump work) goes out after it
     m_pumpQ.clear();
@@ -222,10 +722,10 @@ void ScpiClient::leaveThenClose(const QString &cmd)
     m_queue.push_back(std::move(t));
     const unsigned gen = m_openGen;
     QTimer::singleShot(3000, this, [this, gen] { // a held FRAM?: close anyway
-        if (gen != m_openGen || !m_port.isOpen())
+        if (gen != m_openGen || !isTransportOpen())
             return;
         const bool queued = !m_queue.empty() && m_queue.front().closeAfter;
-        const bool buffered = !m_inflight.empty() && m_inflight.back().closeAfter && m_port.bytesToWrite() > 0;
+        const bool buffered = !m_inflight.empty() && m_inflight.back().closeAfter && transportBytesToWrite() > 0;
         if (queued || buffered)
             emit traffic(QStringLiteral("! meter busy: SYST:PAR OFF not sent"));
         closePort();
@@ -235,7 +735,7 @@ void ScpiClient::leaveThenClose(const QString &cmd)
 
 void ScpiClient::commandThenClose(const QString &cmd)
 {
-    if (!m_port.isOpen())
+    if (!isTransportOpen())
         return;
     Task t;
     t.cmd = cmd;
@@ -247,18 +747,19 @@ void ScpiClient::commandThenClose(const QString &cmd)
 void ScpiClient::linkLost(const QString &why)
 {
     // No m_port.clear(): on a dead port it errors again inside this error handler (crash).
-    if (m_losing || !m_port.isOpen())
+    if (m_losing || !isTransportOpen())
         return;
     m_losing = true;
     m_timer.stop();
     m_dtrTimer.stop();
+    m_connectTimer.stop();
     m_resyncTimer.stop();
     m_resync = false;
     m_queue.clear();
     m_pumpQ.clear();
     m_inflight.clear();
     m_rx.clear();
-    m_port.close();
+    closeTransport();
     m_losing = m_closing = false;
     emit traffic(QStringLiteral("! link lost: %1").arg(why));
     emit failed(why);
@@ -317,25 +818,26 @@ bool ScpiClient::writeTask(Task &t)
     if (!t.quiet)
         emit traffic(QStringLiteral("-> ") + t.cmd);
     const QByteArray bytes = (t.cmd + QLatin1Char('\n')).toUtf8();
-    if (m_port.write(bytes) < 0) {
-        emit traffic(QStringLiteral("! write failed: %1").arg(m_port.errorString()));
+    const qint64 written = writeWire(bytes);
+    if (written < 0) {
+        emit traffic(QStringLiteral("! write failed: %1").arg(transportError()));
         if (t.closeAfter) // a mode switch on a dead port: reconnect anyway
             QTimer::singleShot(0, this, [this, gen = m_openGen] {
-                if (gen == m_openGen && m_port.isOpen())
+                if (gen == m_openGen && isTransportOpen())
                     linkLost(tr("write failed"));
             });
         else
             writeFailed();
         return false;
     }
-    m_wireQueued += bytes.size();
+    m_wireQueued += written;
     t.writeEnd = m_wireQueued;
     return true;
 }
 
 void ScpiClient::pump()
 {
-    if (!m_port.isOpen() || m_dtrTimer.isActive() || m_resync)
+    if (!isTransportOpen() || m_dtrTimer.isActive() || m_resync)
         return; // closed, still settling after open, or resyncing
     if (m_closing) { // leaveThenClose: nothing but its OFF (error checks pushed ahead go)
         while (!m_queue.empty() && !m_queue.front().closeAfter)
@@ -354,7 +856,7 @@ void ScpiClient::pump()
         if (!writeTask(t)) {
             if (!t.closeAfter)
                 m_queue.push_front(std::move(t)); // retried, not lost
-            if (m_port.isOpen() && (!m_queue.empty() || !m_pumpQ.empty()))
+            if (isTransportOpen() && (!m_queue.empty() || !m_pumpQ.empty()))
                 QTimer::singleShot(50, this, &ScpiClient::pump);
             return;
         }
@@ -375,7 +877,7 @@ void ScpiClient::pump()
             m_rx.clear();
         if (!writeTask(t)) {
             m_pumpQ.push_front(std::move(t));
-            if (m_port.isOpen() && (!m_queue.empty() || !m_pumpQ.empty()))
+            if (isTransportOpen() && (!m_queue.empty() || !m_pumpQ.empty()))
                 QTimer::singleShot(50, this, &ScpiClient::pump);
             return;
         }
@@ -397,7 +899,7 @@ void ScpiClient::onBytesWritten(qint64 bytes)
 {
     m_wireDone += bytes;
     alive();
-    if (m_inflight.empty())
+    if (!isTransportOpen() || m_inflight.empty())
         return;
     const Task &h = m_inflight.front();
     if (h.fromUi && !h.wantsReply && m_wireDone >= h.writeEnd)
@@ -412,13 +914,19 @@ void ScpiClient::onReadyRead()
         alive();
     }
     m_rx += in;
+    processRx(!in.isEmpty());
+}
+
+void ScpiClient::processRx(bool gotBytes)
+{
     if (m_resync) {
         if (scanResync()) {
             m_resync = false;
             m_resyncTimer.stop();
             m_rx.clear();
-            if (m_port.write("*ESE 0\n") >= 0)
-                m_wireQueued += 7;
+            const qint64 w = writeWire(QByteArrayLiteral("*ESE 0\n"));
+            if (w >= 0)
+                m_wireQueued += w;
             emit traffic(QStringLiteral(". resync done, link clean"));
             emit resynced();
             pump();
@@ -427,7 +935,7 @@ void ScpiClient::onReadyRead()
     }
     // Progress-based timeout: a long block that keeps arriving never times
     // out, only a silent link does.
-    if (!in.isEmpty() && !m_inflight.empty() && m_timer.isActive())
+    if (gotBytes && !m_inflight.empty() && m_timer.isActive())
         m_timer.start(m_timeoutMs);
     for (;;) {
         if (!m_inflight.empty() && m_inflight.front().isRaw) {
@@ -550,11 +1058,12 @@ void ScpiClient::sendResyncProbe()
     const QByteArray probe = QStringLiteral("*ESE %1\n*ESE?\n*ESE?\n")
                                  .arg(m_resyncTok)
                                  .toLatin1();
-    if (m_port.write(probe) < 0) {
-        emit traffic(QStringLiteral("! write failed: %1").arg(m_port.errorString()));
+    const qint64 written = writeWire(probe);
+    if (written < 0) {
+        emit traffic(QStringLiteral("! write failed: %1").arg(transportError()));
         writeFailed(); // also probes again next tick
     } else {
-        m_wireQueued += probe.size();
+        m_wireQueued += written;
     }
     m_resyncTimer.start(3000);
 }
@@ -656,7 +1165,7 @@ void ScpiClient::finishSet(const Task &done)
         // Reconnect finds the new one even where the OS keeps the old port open.
         const unsigned gen = m_openGen;
         QTimer::singleShot(300, this, [this, gen] {
-            if (gen == m_openGen && m_port.isOpen())
+            if (gen == m_openGen && isTransportOpen())
                 closePort();
         });
         return;

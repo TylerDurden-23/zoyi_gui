@@ -4,14 +4,16 @@
 #include <QElapsedTimer>
 #include <QObject>
 #include <QSerialPort>
+#include <QTcpSocket>
 #include <QTimer>
 #include <deque>
 
-// UI-free SCPI-over-CDC-serial client for the ZT703S/ZT706S.
+// UI-free SCPI client for the ZT703S/ZT706S over USB CDC serial or the
+// OpenOSC ESP32-C3 Wireless Module (raw TCP port 5025, WebSocket port 5026).
 //
 // Lives in a worker thread (moveToThread): slots run there, signals are
 // queued to listeners. Serial framing: 115200 8N1, DTR asserted, LF line endings, input flushed
-// 200 ms after open.
+// 200 ms after open. Network targets use "tcp://host[:5025]" or "ws://host[:5026][/scpi]".
 //
 // Task flow: command()/query()/submit() enqueue; the head task is written,
 // a per-task timeout arms, and the first complete reply finishes a query.
@@ -42,8 +44,15 @@
 class ScpiClient : public QObject {
     Q_OBJECT
 public:
+    enum class Transport { Serial, Tcp, WebSocket };
+
     explicit ScpiClient(QObject *parent = nullptr);
     ~ScpiClient() override;
+
+    static bool isNetworkTarget(const QString &target);
+    static QString normalizeTarget(const QString &raw);
+    static QString formatTargetLabel(const QString &target);
+    bool isWireless() const { return m_transport != Transport::Serial; }
 
 signals:
     void opened(const QString &port);
@@ -83,6 +92,11 @@ public slots:
 
 private slots:
     void onReadyRead();
+    void onSockConnected();
+    void onSockDisconnected();
+    void onSockReadyRead();
+    void onSockError(QAbstractSocket::SocketError error);
+    void onConnectTimeout();
     void onBytesWritten(qint64 bytes);
     void onTimeout();
     void afterDtr(); // post-open settle: flush stale input, announce the link
@@ -126,8 +140,34 @@ private:
     void drainAfterQuietNan(const QString &cmd);
     void finishCurrent();
     bool tryReadBlock(); // consume one '#<d><len><data><LF>' for the head task
+    void processRx(bool gotBytes);
+
+    bool isTransportOpen() const;
+    bool isConnecting() const;
+    qint64 writeWire(const QByteArray &bytes);
+    QString transportError() const;
+    qint64 transportBytesToWrite() const;
+    void closeTransport();
+    void sendWsHandshake();
+    void handleWsHandshake();
+    bool drainWsFrames();
+    static QByteArray makeWsFrame(quint8 opcode, const QByteArray &payload);
+    static bool parseNetworkTarget(const QString &target, Transport &tr,
+                                   QString &host, quint16 &port, QString &path);
+
+    Transport m_transport = Transport::Serial;
+    QString m_target;
+    QString m_netHost;
+    quint16 m_netPort = 0;
+    QString m_wsPath;
+    QByteArray m_wsAccept;
+    QByteArray m_wsRx;
+    bool m_wsReady = false;
+    bool m_netConnecting = false;
 
     QSerialPort m_port;
+    QTcpSocket m_sock;
+    QTimer m_connectTimer; // 5 s TCP connect + WebSocket handshake timeout
     QTimer m_timer;    // per-task timeout
     QTimer m_dtrTimer; // 200 ms post-open settle
     QTimer m_resyncTimer; // re-sends the resync probe while no marker comes
