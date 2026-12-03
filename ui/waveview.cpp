@@ -929,22 +929,22 @@ void WaveView::drawTraces(QPainter &p, const Grid &g)
                     const int c0 = qMax(0, int(std::floor(xa)));
                     const int c1 = qMin(g.w, int(std::floor(xb)));
                     const double dx = xb - xa;
-                    for (int c = c0; c <= c1; ++c) {
+                    for (int px = c0; px <= c1; ++px) {
                         double ya = a.y(), yb = b.y();
                         if (dx > 1e-9) {
-                            const double l = qMax(xa, double(c));
-                            const double r = qMin(xb, double(c + 1));
+                            const double l = qMax(xa, double(px));
+                            const double r = qMin(xb, double(px + 1));
                             ya = a.y() + (b.y() - a.y()) * (l - xa) / dx;
                             yb = a.y() + (b.y() - a.y()) * (r - xa) / dx;
                         }
-                        lo[c] = qMin(lo[c], qMin(ya, yb));
-                        hi[c] = qMax(hi[c], qMax(ya, yb));
+                        lo[px] = qMin(lo[px], qMin(ya, yb));
+                        hi[px] = qMax(hi[px], qMax(ya, yb));
                     }
                 }
-                for (int c = 0; c < cols; ++c) {
-                    if (hi[c] >= lo[c]) {
-                        const double x = g.x + c + 0.5;
-                        envelope.append(QLineF(x, lo[c], x, hi[c]));
+                for (int px = 0; px < cols; ++px) {
+                    if (hi[px] >= lo[px]) {
+                        const double x = g.x + px + 0.5;
+                        envelope.append(QLineF(x, lo[px], x, hi[px]));
                     }
                 }
                 poly.clear();

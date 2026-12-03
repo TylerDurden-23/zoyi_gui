@@ -253,6 +253,7 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, int mcpPort, QWidg
     setCentralWidget(m_stack);
     connect(m_dmm, &DmmPanel::wantRequest, this, &MainWindow::wantRequest);
     connect(m_dmm, &DmmPanel::wantSet, this, &MainWindow::wantSet);
+    connect(m_dmm, &DmmPanel::notice, this, [this](const QString &text) { statusBar()->showMessage(text, 8000); });
     connect(m_gen, &GenPanel::wantRequest, this, &MainWindow::wantRequest);
     connect(m_gen, &GenPanel::wantSet, this, &MainWindow::wantSet);
     connect(m_center, &QPushButton::clicked, m_view, &WaveView::centerTrigger);
@@ -522,7 +523,11 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, int mcpPort, QWidg
         }
         for (float x : cf.vHi)
             hi = qMax(hi, x);
-        m_pump->setTriggerValue(DeviceState::TLev, (double(lo) + hi) / 2.0);
+        // The pump lives in m_thread: queued to it, never called from the GUI thread.
+        const double mid = (double(lo) + hi) / 2.0;
+        QMetaObject::invokeMethod(
+            m_pump, [p = m_pump, mid] { p->setTriggerValue(DeviceState::TLev, mid); },
+            Qt::QueuedConnection);
     });
     connect(m_view, &WaveView::renderSincChanged, m_pump, &FramePump::setTrigAlignSinc);
     connect(m_controls, &ControlDock::cursorModeChanged, m_view, &WaveView::setCursorMode);
@@ -1307,7 +1312,11 @@ void MainWindow::saveCsv(bool whole)
         }
         out << cells.join(QLatin1Char(',')) << '\n';
     }
-    out.flush();
+    out.flush(); // also the file's own buffer: a full disk shows here
+    if (out.status() != QTextStream::Ok) {
+        statusBar()->showMessage(tr("Could not write %1").arg(path), 8000);
+        return;
+    }
     statusBar()->showMessage(tr("Saved %1 rows to %2").arg(rows).arg(path), 8000);
 }
 

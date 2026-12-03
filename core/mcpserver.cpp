@@ -222,6 +222,8 @@ QByteArray reason(int status)
 
 constexpr int kMaxHeader = 16 * 1024;
 constexpr int kMaxBody = 1024 * 1024;
+constexpr int kMaxBuffered = kMaxHeader + 4 + kMaxBody; // one whole request waiting
+constexpr int kMaxBatch = 64; // messages in one batch: each tool call takes a timer and queue entries
 constexpr int kMaxBlock = 512 * 1024; // binary replies returned as base64
 constexpr int kMaxLogS = 45;          // dmm_log: under the common 60 s client request timeout
 
@@ -309,6 +311,16 @@ void McpServer::onReadable(QTcpSocket *socket)
         return;
     it->buffer += socket->readAll();
     processBuffer(socket);
+    // What still waits is at most one whole request. A client that keeps sending behind an
+    // unanswered one (or after a refusal) is dropped: the buffer never grows without bound.
+    it = m_conns.find(socket);
+    if (it == m_conns.end() || it->buffer.size() <= kMaxBuffered)
+        return;
+    m_conns.erase(it);
+    socket->disconnect(this);
+    socket->abort();
+    socket->deleteLater();
+    emit log(QStringLiteral("! MCP: dropped a client with more than %1 bytes waiting").arg(kMaxBuffered));
 }
 
 void McpServer::processBuffer(QTcpSocket *socket)
@@ -316,15 +328,19 @@ void McpServer::processBuffer(QTcpSocket *socket)
     auto it = m_conns.find(socket);
     if (it == m_conns.end() || it->busy)
         return;
+    if (socket->state() != QAbstractSocket::ConnectedState)
+        return; // closing after a refusal: what is left in the buffer gets no second answer
     QByteArray &buf = it->buffer;
     const int headerEnd = buf.indexOf("\r\n\r\n");
-    if (headerEnd < 0) {
-        if (buf.size() > kMaxHeader) {
-            it->closeAfter = true;
-            respond(socket, 431, QByteArray(), "text/plain");
-        }
+    // Too long with its end in the buffer as well as without it.
+    // (+ 3: a header of exactly the limit whose last three end bytes are still to come.)
+    if (headerEnd > kMaxHeader || (headerEnd < 0 && buf.size() > kMaxHeader + 3)) {
+        it->closeAfter = true;
+        respond(socket, 431, QByteArray(), "text/plain");
         return;
     }
+    if (headerEnd < 0)
+        return;
     const QList<QByteArray> lines = buf.left(headerEnd).split('\n');
     const QList<QByteArray> request = lines.value(0).trimmed().split(' ');
     QHash<QByteArray, QByteArray> headers;
@@ -422,6 +438,11 @@ void McpServer::handleBody(QTcpSocket *socket, const QByteArray &body)
     const QJsonArray batch = doc.array();
     if (batch.isEmpty()) {
         respond(socket, 400, QJsonDocument(rpcError(QJsonValue::Null, -32600, QStringLiteral("Empty batch")))
+                                 .toJson(QJsonDocument::Compact));
+        return;
+    }
+    if (batch.size() > kMaxBatch) {
+        respond(socket, 400, QJsonDocument(rpcError(QJsonValue::Null, -32600, QStringLiteral("Batch too large")))
                                  .toJson(QJsonDocument::Compact));
         return;
     }
@@ -669,17 +690,17 @@ void McpServer::callTool(const QString &name, const QJsonObject &args, const Res
                     result(textResult(QStringLiteral("The MCP server stopped."), true));
                     return;
                 }
-                dmmRead([this, result, index, tries, poll](bool ok, const QJsonObject &reading, const QString &problem) {
-                    const bool there = ok && reading.value(QStringLiteral("function")).toString()
-                                                 == QLatin1String(kDmm[index].name);
+                dmmRead([this, result, index, tries, poll](bool got, const QJsonObject &reading, const QString &problem) {
+                    const bool there = got && reading.value(QStringLiteral("function")).toString()
+                                                  == QLatin1String(kDmm[index].name);
                     const QString health = reading.value(QStringLiteral("status")).toString();
                     if (there && (health == QLatin1String("ok") || health == QLatin1String("overload"))) {
                         *poll = nullptr; // the closure owns itself: break the cycle
                         result(jsonResult(reading));
-                    } else if (--*tries <= 0 || !ok) {
+                    } else if (--*tries <= 0 || !got) {
                         *poll = nullptr;
-                        result(textResult(ok ? QStringLiteral("Selected, but no reading of it after 10 s.")
-                                             : problem, true));
+                        result(textResult(got ? QStringLiteral("Selected, but no reading of it after 10 s.")
+                                              : problem, true));
                     } else {
                         QTimer::singleShot(250, this, [poll] { if (*poll) (*poll)(); });
                     }
@@ -961,9 +982,9 @@ void McpServer::track(qint64 cookie, const QString &cmd, int timeoutMs, const QS
         if (ScpiClient *client = m_client)
             QMetaObject::invokeMethod(client, [client, key] { client->dropQueued(key); }, Qt::QueuedConnection);
         const QString why = QStringLiteral("No reply to %1 (if it had already been sent, it may still take effect).").arg(cmd);
-        const qint64 partner = m_pending.value(cookie).partner;
+        const qint64 other = m_pending.value(cookie).partner; // as it is now, not as it was tracked
         fail(cookie, why);
-        fail(partner, why);
+        fail(other, why);
     });
     p.timer->start(timeoutMs);
     m_pending.insert(cookie, p);

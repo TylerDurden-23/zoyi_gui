@@ -115,6 +115,7 @@ private:
     void desyncResync(const QString &cmd, const char *why); // reply of the wrong shape
     void sendResyncProbe();
     bool scanResync(); // true: the marker came in, the link is clean
+    void boundRx();    // input past the longest reply with no end: dropped
     void linkLost(const QString &why); // close and report: auto-reconnect takes over
     bool portListed() const; // the open port is still in the system's port list
     void writeFailed();      // a write failed: close once failures last 5 s or the port is gone

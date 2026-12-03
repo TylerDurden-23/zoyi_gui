@@ -759,7 +759,10 @@ bool FramePump::applyCyclePre(int ch, const QString &answer)
         cf.yref = f.at(9).toDouble();
         cf.vdiv = cf.yinc * kCodesPerDiv;
         cf.offs = cf.yorg * cf.yinc;
-        if (cf.count <= 0 || cf.xinc <= 0.0 || cf.yinc <= 0.0) {
+        // toDouble() takes "nan" and "inf": neither may reach the renderer's index math.
+        const bool finite = std::isfinite(cf.xinc) && std::isfinite(cf.xorig) && std::isfinite(cf.yinc)
+                            && std::isfinite(cf.yorg) && std::isfinite(cf.yref);
+        if (cf.count <= 0 || !finite || cf.xinc <= 0.0 || cf.yinc <= 0.0) {
             emit info(QStringLiteral("! bad PRE (%1) - channel %2 skipped")
                           .arg(answer)
                           .arg(ch));

@@ -32,6 +32,7 @@ public:
 signals:
     void wantRequest(int tag, const QString &cmd, bool raw);
     void wantSet(const QString &cmd);
+    void notice(const QString &text); // for the status bar: the log could not be written
 
 private:
     enum Tag { TRes = 20, TStat, TRanges, TUnit };
