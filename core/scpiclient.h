@@ -152,7 +152,7 @@ private:
     void handleWsHandshake();
     bool drainWsFrames();
     static QByteArray makeWsFrame(quint8 opcode, const QByteArray &payload);
-    static bool parseNetworkTarget(const QString &target, Transport &tr,
+    static bool parseNetworkTarget(const QString &target, Transport &transport,
                                    QString &host, quint16 &port, QString &path);
 
     Transport m_transport = Transport::Serial;

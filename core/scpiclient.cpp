@@ -70,22 +70,22 @@ QString ScpiClient::normalizeTarget(const QString &raw)
 
 QString ScpiClient::formatTargetLabel(const QString &target)
 {
-    Transport tr = Transport::Serial;
+    Transport transport = Transport::Serial;
     QString host;
     quint16 port = 0;
     QString path;
-    if (!parseNetworkTarget(target, tr, host, port, path))
+    if (!parseNetworkTarget(target, transport, host, port, path))
         return target;
     const QString hostFmt = host.contains(QLatin1Char(':'))
                                 ? QStringLiteral("[%1]").arg(host)
                                 : host;
     return QStringLiteral("Wireless (%1) - %2:%3")
-        .arg(tr == Transport::WebSocket ? QStringLiteral("WS") : QStringLiteral("TCP"),
+        .arg(transport == Transport::WebSocket ? QStringLiteral("WS") : QStringLiteral("TCP"),
              hostFmt)
         .arg(port);
 }
 
-bool ScpiClient::parseNetworkTarget(const QString &target, Transport &tr,
+bool ScpiClient::parseNetworkTarget(const QString &target, Transport &transport,
                                     QString &host, quint16 &port, QString &path)
 {
     if (!isNetworkTarget(target))
@@ -99,7 +99,7 @@ bool ScpiClient::parseNetworkTarget(const QString &target, Transport &tr,
         const int p = u.port(kDefaultWsPort);
         if (p <= 0 || p > 65535)
             return false;
-        tr = Transport::WebSocket;
+        transport = Transport::WebSocket;
         port = quint16(p);
         path = u.path();
         if (path.isEmpty() || path == QLatin1String("/"))
@@ -110,7 +110,7 @@ bool ScpiClient::parseNetworkTarget(const QString &target, Transport &tr,
         const int p = u.port(kDefaultTcpPort);
         if (p <= 0 || p > 65535)
             return false;
-        tr = Transport::Tcp;
+        transport = Transport::Tcp;
         port = quint16(p);
         path.clear();
         return true;
@@ -301,12 +301,12 @@ void ScpiClient::openPort(const QString &name)
     m_wireQueued = 0;
     m_wireDone = 0;
 
-    Transport tr = Transport::Serial;
+    Transport transport = Transport::Serial;
     QString host;
     quint16 port = 0;
     QString path;
-    if (parseNetworkTarget(target, tr, host, port, path)) {
-        m_transport = tr;
+    if (parseNetworkTarget(target, transport, host, port, path)) {
+        m_transport = transport;
         m_netHost = host;
         m_netPort = port;
         m_wsPath = path;
