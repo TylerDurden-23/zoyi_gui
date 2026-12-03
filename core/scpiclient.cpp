@@ -2,6 +2,12 @@
 
 #include <QSerialPortInfo>
 
+namespace {
+constexpr qint64 kMaxBlock = 4000000; // the longest definite-length block taken
+// The most that waits for its end: one whole block, '#', its digits and the LF.
+constexpr qint64 kMaxRx = kMaxBlock + 64;
+} // namespace
+
 ScpiClient::ScpiClient(QObject *parent)
     : QObject(parent)
     , m_port(this)
@@ -422,6 +428,8 @@ void ScpiClient::onReadyRead()
             emit traffic(QStringLiteral(". resync done, link clean"));
             emit resynced();
             pump();
+        } else {
+            boundRx();
         }
         return;
     }
@@ -431,8 +439,10 @@ void ScpiClient::onReadyRead()
         m_timer.start(m_timeoutMs);
     for (;;) {
         if (!m_inflight.empty() && m_inflight.front().isRaw) {
-            if (!tryReadBlock())
+            if (!tryReadBlock()) {
+                boundRx();
                 return; // block header/body still arriving
+            }
             continue;    // block consumed, the head moved on
         }
         // A block where a text line is due: the replies are shifted (a lost
@@ -444,8 +454,10 @@ void ScpiClient::onReadyRead()
             return;
         }
         const int nl = m_rx.indexOf('\n');
-        if (nl < 0)
+        if (nl < 0) {
+            boundRx();
             return;
+        }
         QByteArray raw = m_rx.left(nl);
         m_rx.remove(0, nl + 1);
         if (raw.endsWith('\r'))
@@ -519,6 +531,20 @@ void ScpiClient::onTimeout()
     m_rx.clear();
     finishSet(head);
     startResync();
+}
+
+// More waiting than any reply holds, and no end of it: a meter in another mode or a noisy link
+// that streams without LF. Dropped, so the buffer (and each scan of it for the LF) stays within
+// kMaxRx instead of growing with the stream.
+void ScpiClient::boundRx()
+{
+    if (m_rx.size() <= kMaxRx)
+        return;
+    emit traffic(QStringLiteral("! %1 bytes without a reply end: dropped").arg(m_rx.size()));
+    if (m_resync || m_inflight.empty())
+        m_rx.clear(); // nothing to fail: a resync keeps probing, unsolicited bytes just go
+    else
+        desyncResync(m_inflight.front().cmd, "no reply end");
 }
 
 void ScpiClient::desyncResync(const QString &cmd, const char *why)
@@ -623,7 +649,7 @@ bool ScpiClient::tryReadBlock()
         return false;
     bool ok = false;
     const qint64 len = m_rx.mid(2, digits).toLongLong(&ok);
-    if (!ok || len < 0 || len > 4000000) {
+    if (!ok || len < 0 || len > kMaxBlock) {
         desyncResync(cur.cmd, "bad block length");
         return false;
     }

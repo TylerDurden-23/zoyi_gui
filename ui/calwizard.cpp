@@ -1181,9 +1181,14 @@ void CalWizard::saveReport()
         tr("Text (*.txt)"));
     if (name.isEmpty())
         return;
+    const auto failed = [this, &name] {
+        m_status->setText(QStringLiteral("<b>%1</b>").arg(tr("Could not write %1").arg(name).toHtmlEscaped()));
+    };
     QFile f(name);
-    if (!f.open(QIODevice::WriteOnly | QIODevice::Text))
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        failed();
         return;
+    }
     QTextStream o(&f);
     o << "Scope calibration report, " << QDateTime::currentDateTime().toString(Qt::ISODate) << ", "
       << (m_model.isEmpty() ? QStringLiteral("meter") : m_model) << "\n\n";
@@ -1197,6 +1202,11 @@ void CalWizard::saveReport()
         for (const auto &r : m_zero[w])
             o << r.vdiv << ',' << r.pos << ',' << num(r.codes[0], 3) << ',' << num(r.codes[1], 3) << "\n";
     }
+    o.flush(); // also the file's own buffer: a full disk shows here
+    if (o.status() != QTextStream::Ok)
+        failed();
+    else
+        m_status->setText(tr("Report saved to %1").arg(name).toHtmlEscaped());
 }
 
 QString CalWizard::mv(double v)

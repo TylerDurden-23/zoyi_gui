@@ -436,6 +436,11 @@ void DmmPanel::applyResult(const QString &text)
                                                  : QString())
                      << ',' << unit << '\n';
             m_logOut.flush();
+            if (m_logOut.status() != QTextStream::Ok) { // disk full, volume gone: never a silent gap
+                const QString path = m_logFile.fileName();
+                m_log->setChecked(false); // toggleLog closes the file
+                emit notice(tr("DMM log stopped: could not write %1").arg(path));
+            }
         }
     }
 }
@@ -510,8 +515,10 @@ void DmmPanel::toggleLog(bool on)
     if (!m_logFile.open(QIODevice::WriteOnly | QIODevice::Text)) {
         const QSignalBlocker b(m_log);
         m_log->setChecked(false);
+        emit notice(tr("Could not write %1").arg(path));
         return;
     }
     m_logOut.setDevice(&m_logFile);
+    m_logOut.resetStatus(); // a failed earlier log must not stop this one
     m_logOut << "time,function,value,unit\n";
 }
