@@ -184,6 +184,9 @@ void FramePump::start()
     m_alignHit = m_alignMiss = 0;
     m_pollClock.start();
     m_measClock.invalidate();
+    // Query TIM:SCAL? first so m_client->setRecordWaitMs() is armed before the
+    // WAV:FRAM? / WAV:ENV? capability probes reach the wire at slow timebases (>= 500 ms/div).
+    m_client->submit(QStringLiteral("TIM:SCAL?"), cookie(SScal, 0), true, false, true);
     for (int i = 0; i < DeviceState::kPollCount; ++i)
         if (pollServed(i))
             submitPoll(i, SPoll, false);

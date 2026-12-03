@@ -98,6 +98,15 @@ struct DeviceCaps {
         bode = data.contains(QLatin1String("BODE"));
         bodeCtl = data.contains(QLatin1String("BODECTL"));
         view = data.contains(QLatin1String("VIEW"));
+        if (data.contains(QLatin1String("WAVE"))) {
+            frame = true;
+            poin = true;
+            peak = true;
+        }
+        if (data.contains(QLatin1String("ENV")))
+            env = true;
+        if (data.contains(QLatin1String("MEAS")))
+            meas = true;
     }
 };
 Q_DECLARE_METATYPE(DeviceCaps)
