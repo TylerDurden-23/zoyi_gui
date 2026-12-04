@@ -105,6 +105,7 @@ private:
     void dmmRead(const std::function<void(bool ok, const QJsonObject &reading, const QString &why)> &done);
     void dmmLog(const std::shared_ptr<Log> &log, const Result &result);
     void waitMode(const QString &want, int triesLeft, quint32 gen, const Result &result);
+    void waitDmmReading(int triesLeft, quint32 gen, const Result &result);
     bool dmmReachable(QString *why) const;
 
     McpHost *m_host;

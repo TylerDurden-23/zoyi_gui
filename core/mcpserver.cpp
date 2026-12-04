@@ -553,7 +553,7 @@ QJsonObject McpServer::toolList() const
              QStringLiteral("Link state, serial port, firmware identification and the meter's current mode."),
              schema(), true),
         tool("set_mode", "Set mode",
-             QStringLiteral("Switch the meter to scope, dmm or generator mode and wait until it is there. Without "
+             QStringLiteral("Switch the meter to scope, dmm or generator mode and wait until it is there (for dmm, until its first reading). Without "
                             "the parallel session the meter restarts its USB link, which takes a few seconds."),
              schema({{QStringLiteral("mode"), mode}}, {QStringLiteral("mode")}), false),
         tool("dmm_read", "Read multimeter",
@@ -826,6 +826,10 @@ void McpServer::waitMode(const QString &want, int triesLeft, quint32 gen, const 
     }
     const McpHost::Status st = m_host->mcpStatus();
     if (st.online && st.mode == want) {
+        if (want == QLatin1String("DMM")) {
+            waitDmmReading(40, gen, result); // the DMM's first sample comes 1-2 s after the switch
+            return;
+        }
         result(textResult(QStringLiteral("The meter is in %1 mode.")
                               .arg(want == QLatin1String("SCOP") ? QStringLiteral("scope")
                                    : want == QLatin1String("DMM") ? QStringLiteral("dmm")
@@ -838,6 +842,23 @@ void McpServer::waitMode(const QString &want, int triesLeft, quint32 gen, const 
         return;
     }
     QTimer::singleShot(500, this, [this, want, triesLeft, gen, result] { waitMode(want, triesLeft - 1, gen, result); });
+}
+
+void McpServer::waitDmmReading(int triesLeft, quint32 gen, const Result &result)
+{
+    if (gen != m_gen) {
+        result(textResult(QStringLiteral("The MCP server stopped."), true));
+        return;
+    }
+    dmmRead([this, triesLeft, gen, result](bool got, const QJsonObject &reading, const QString &) {
+        if (got && reading.value(QStringLiteral("status")).toString() != QLatin1String("no_reading")) {
+            result(textResult(QStringLiteral("The meter is in dmm mode.")));
+        } else if (triesLeft <= 1) {
+            result(textResult(QStringLiteral("The meter is in dmm mode, but it has no reading yet after 10 s.")));
+        } else {
+            QTimer::singleShot(250, this, [this, triesLeft, gen, result] { waitDmmReading(triesLeft - 1, gen, result); });
+        }
+    });
 }
 
 void McpServer::dmmRead(const std::function<void(bool, const QJsonObject &, const QString &)> &done)
