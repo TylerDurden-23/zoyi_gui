@@ -45,11 +45,13 @@
 #include <QRegularExpression>
 #include <QScrollArea>
 #include <QSerialPortInfo>
+#include <QSpinBox>
 #include <QStatusBar>
 #include <QStyle>
 #include <QThread>
 #include <QTime>
 #include <QTimer>
+#include <QUrl>
 #include <QVBoxLayout>
 
 #include <cmath>
@@ -66,13 +68,14 @@ void repolish(QWidget *w)
 
 const qint16 kZoyiVid = 0x0483; // STMicro CDC
 const qint16 kZoyiPid = 0x572A;
+const char kWirelessItemData[] = "__wireless__";
 
 } // namespace
 
 MainWindow::MainWindow(const QString &autoPort, bool verbose, int mcpPort, QWidget *parent)
     : QMainWindow(parent)
     , m_verbose(verbose)
-    , m_cliPort(autoPort)
+    , m_cliPort(ScpiClient::normalizeTarget(autoPort))
 {
     setWindowTitle(tr("ZOYI ZT703S / ZT706S - zoyi_gui %1").arg(QLatin1String(ZOYI_GUI_VERSION)));
     resize(1440, 900);
@@ -148,6 +151,8 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, int mcpPort, QWidg
         m_menusAct->setEnabled(false);
         m_menusAct->setToolTip(tr("The meter's own menus (Display, channels, DMM, layouts, colors) row by row"));
         menu->addSeparator();
+        m_wirelessAct = menu->addAction(tr("Connect wireless..."), this, &MainWindow::showWirelessDialog);
+        m_wirelessAct->setToolTip(tr("Connect to an OpenOSC ESP32-C3 Wireless Module over Wi-Fi (WebSocket/TCP) or BLE bridge"));
         m_autoReAct = menu->addAction(tr("Auto-reconnect"));
         m_autoReAct->setCheckable(true);
         m_autoReAct->setChecked(true);
@@ -193,11 +198,15 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, int mcpPort, QWidg
     // the spare width and shrinks cleanly without overlapping Refresh/Connect.
     m_ports = new QComboBox(topbar);
     m_ports->setObjectName(QStringLiteral("portCombo"));
-    m_ports->setToolTip(tr("Serial port of the meter"));
+    m_ports->setToolTip(tr("Serial port or wireless target of the meter"));
     m_ports->setMinimumWidth(80);
     m_ports->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     m_ports->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     m_ports->setMinimumContentsLength(6);
+    connect(m_ports, QOverload<int>::of(&QComboBox::activated), this, [this](int i) {
+        if (m_ports->itemData(i).toString() == QLatin1String(kWirelessItemData))
+            showWirelessDialog();
+    });
     tlay->addWidget(m_ports, 1);
 
     m_refresh = new QPushButton(tr("Refresh"), topbar);
@@ -596,6 +605,11 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, int mcpPort, QWidg
         m_autoReAct->setChecked(s.value(QStringLiteral("link/reconnect"), true).toBool());
         m_parAct->setChecked(s.value(QStringLiteral("link/parallel"), false).toBool());
         m_allPortsAct->setChecked(s.value(QStringLiteral("link/allPorts"), false).toBool());
+        for (const QString &t : s.value(QStringLiteral("link/wirelessTargets")).toStringList()) {
+            const QString norm = ScpiClient::normalizeTarget(t);
+            if (ScpiClient::isNetworkTarget(norm) && !m_wirelessTargets.contains(norm))
+                m_wirelessTargets << norm;
+        }
         connect(m_autoReAct, &QAction::toggled, this, [this](bool on) {
             if (on && !m_online && !m_userClose)
                 m_reTimer->start();
@@ -623,13 +637,13 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, int mcpPort, QWidg
         if (idx >= 0)
             m_ports->setCurrentIndex(idx);
     }
-    if (!autoPort.isEmpty()) {
-        const int idx = m_ports->findData(autoPort);
+    if (!m_cliPort.isEmpty()) {
+        const int idx = m_ports->findData(m_cliPort);
         if (idx >= 0)
             m_ports->setCurrentIndex(idx);
     }
-    // The port the command line named, else the only ZOYI meter (autoConnect), never another device.
-    if (!autoPort.isEmpty() && m_ports->currentData().toString() == autoPort)
+    // The port/target the command line named, else the only ZOYI meter (autoConnect), never another device.
+    if (!m_cliPort.isEmpty() && m_ports->currentData().toString() == m_cliPort)
         QTimer::singleShot(250, this, &MainWindow::toggleConnect);
     else if (m_autoReAct->isChecked())
         QTimer::singleShot(250, this, [this] { autoConnect(); m_reTimer->start(); });
@@ -695,12 +709,15 @@ void MainWindow::switchMode(const QString &want)
     const int i = m_mode->findData(want);
     if (!m_online || i < 0 || want == m_meterMode)
         return;
-    if (m_parallel) { // one session for all modes: only the screen changes
+    const bool wireless = ScpiClient::isNetworkTarget(m_port);
+    if (m_parallel || wireless) { // one session for all modes: only the screen changes
         statusBar()->showMessage(tr("Switching the meter to %1").arg(m_mode->itemText(i)), 4000);
         m_modeWant = want;
         m_modeWantClock.start();
         emit wantSet(QStringLiteral("SYST:MODE %1").arg(want));
         emit wantLatestRequest(5, QStringLiteral("SYST:MODE?"), false, QStringLiteral("mode"));
+        if (wireless)
+            emit wantQuery(QStringLiteral("*IDN?"), ++m_cookie);
         return;
     }
     statusBar()->showMessage(tr("Switching the meter to %1, the USB link restarts")
@@ -772,8 +789,10 @@ void MainWindow::setMcp(bool on, quint16 port)
 
 void MainWindow::updateModeTip()
 {
-    m_mode->setToolTip(m_parallel ? tr("Switch meter mode (parallel mode: the USB link stays)")
-                                  : tr("Switch meter mode. The USB connection restarts on a change"));
+    const bool wireless = ScpiClient::isNetworkTarget(m_port);
+    m_mode->setToolTip(wireless     ? tr("Switch meter mode (wireless link stays connected)")
+                       : m_parallel ? tr("Switch meter mode (parallel mode: the USB link stays)")
+                                    : tr("Switch meter mode. The USB connection restarts on a change"));
 }
 
 MainWindow::~MainWindow()
@@ -784,15 +803,17 @@ MainWindow::~MainWindow()
 
 void MainWindow::autoConnect()
 {
-    if (m_online || m_userClose || !m_autoReAct->isChecked()) {
-        m_reTimer->stop();
+    if (m_online || m_connecting || m_userClose || !m_autoReAct->isChecked()) {
+        if (m_online || m_userClose || !m_autoReAct->isChecked())
+            m_reTimer->stop();
         return;
     }
-    // The last port once it is back, else the one ZOYI meter: with several, the user picks.
+    // Check ZOYI USB ports first: if the user plugs the meter in over USB while a wireless
+    // link is down, pick it up automatically (matching normal single-meter USB behavior).
     QStringList zoyi;
     for (const auto &p : QSerialPortInfo::availablePorts()) {
         if (!m_lastPort.isEmpty() && p.portName() == m_lastPort) {
-            emit wantOpen(m_lastPort);
+            startConnect(m_lastPort);
             return;
         }
         if (p.vendorIdentifier() == kZoyiVid && p.productIdentifier() == kZoyiPid)
@@ -800,14 +821,22 @@ void MainWindow::autoConnect()
     }
     if (!zoyi.contains(m_autoTried))
         m_autoTried.clear(); // gone: try it again when it is back
-    if (zoyi.size() != 1 || zoyi.first() == m_autoTried)
-        return; // several meters, none, or this one failed to open already
-    m_autoTried = zoyi.first();
-    refreshPorts();
-    const int idx = m_ports->findData(zoyi.first());
-    if (idx >= 0)
-        m_ports->setCurrentIndex(idx);
-    emit wantOpen(zoyi.first());
+    if (zoyi.size() == 1 && zoyi.first() != m_autoTried) {
+        m_autoTried = zoyi.first();
+        refreshPorts();
+        const int idx = m_ports->findData(zoyi.first());
+        if (idx >= 0)
+            m_ports->setCurrentIndex(idx);
+        startConnect(zoyi.first());
+        return;
+    }
+    if (!m_lastPort.isEmpty() && ScpiClient::isNetworkTarget(m_lastPort)) {
+        if (m_netReClock.isValid() && m_netReClock.elapsed() < 3000)
+            return;
+        m_netReClock.start();
+        startConnect(m_lastPort);
+        return;
+    }
 }
 
 void MainWindow::refreshPorts()
@@ -827,11 +856,182 @@ void MainWindow::refreshPorts()
     for (const auto &p : ports)
         if (!zoyi(p) && (m_allPortsAct->isChecked() || p.portName() == m_cliPort))
             m_ports->addItem(QStringLiteral("%1 - %2").arg(p.portName(), p.description()), p.portName());
+    QStringList wireless = m_wirelessTargets;
+    if (!m_cliPort.isEmpty() && ScpiClient::isNetworkTarget(m_cliPort) && !wireless.contains(m_cliPort))
+        wireless.prepend(m_cliPort);
+    for (const QString &w : wireless)
+        m_ports->addItem(ScpiClient::formatTargetLabel(w), w);
     if (m_ports->count() == 0)
         m_ports->addItem(m_allPortsAct->isChecked() ? tr("No serial ports") : tr("No ZOYI meter found"), QString());
-    const int idx = keep.isEmpty() ? -1 : m_ports->findData(keep);
+    m_ports->addItem(tr("Wireless..."), QString::fromLatin1(kWirelessItemData));
+    const int idx = (keep.isEmpty() || keep == QLatin1String(kWirelessItemData)) ? -1 : m_ports->findData(keep);
     if (idx >= 0)
         m_ports->setCurrentIndex(idx);
+}
+
+void MainWindow::rememberWirelessTarget(const QString &target)
+{
+    const QString norm = ScpiClient::normalizeTarget(target);
+    if (!ScpiClient::isNetworkTarget(norm))
+        return;
+    m_wirelessTargets.removeAll(norm);
+    m_wirelessTargets.prepend(norm);
+    while (m_wirelessTargets.size() > 6)
+        m_wirelessTargets.removeLast();
+    QSettings().setValue(QStringLiteral("link/wirelessTargets"), m_wirelessTargets);
+}
+
+void MainWindow::startConnect(const QString &target)
+{
+    if (target.isEmpty())
+        return;
+    if (ScpiClient::isNetworkTarget(target)) {
+        m_connecting = true;
+        m_connect->setText(tr("Cancel"));
+        m_connect->setEnabled(true);
+        m_connect->setProperty("cls", QStringLiteral("stop"));
+        repolish(m_connect);
+        m_ports->setEnabled(false);
+        m_refresh->setEnabled(false);
+        if (m_wirelessAct)
+            m_wirelessAct->setEnabled(false);
+        setChipState(QStringLiteral("wait"), tr("CONNECTING"));
+        setLinkChip(QStringLiteral("#fbbf24"), ScpiClient::formatTargetLabel(target));
+    }
+    emit wantOpen(target);
+}
+
+void MainWindow::showWirelessDialog()
+{
+    if (m_online || m_connecting)
+        return;
+    QDialog dlg(this);
+    dlg.setWindowTitle(tr("Connect to OpenOSC Wireless Module"));
+    auto *lay = new QVBoxLayout(&dlg);
+    auto *form = new QFormLayout;
+
+    auto *hostBox = new QComboBox(&dlg);
+    hostBox->setEditable(true);
+    hostBox->setMinimumWidth(260);
+    QStringList hosts;
+    QString initScheme = QStringLiteral("ws");
+    int initPort = 5026;
+    if (!m_wirelessTargets.isEmpty()) {
+        const QUrl u(m_wirelessTargets.first());
+        if (!u.scheme().isEmpty())
+            initScheme = u.scheme().toLower();
+        if (u.port() > 0)
+            initPort = u.port();
+    }
+    for (const QString &t : m_wirelessTargets) {
+        const QString h = QUrl(t).host();
+        if (!h.isEmpty() && !hosts.contains(h))
+            hosts << h;
+    }
+    for (const char *preset : {"openosc.local", "192.168.4.1", "127.0.0.1"}) {
+        const QString h = QString::fromLatin1(preset);
+        if (!hosts.contains(h))
+            hosts << h;
+    }
+    hostBox->addItems(hosts);
+    form->addRow(tr("Host / IP"), hostBox);
+
+    auto *transportBox = new QComboBox(&dlg);
+    transportBox->addItem(tr("WebSocket (port 5026, low-latency Wi-Fi)"), QStringLiteral("ws"));
+    transportBox->addItem(tr("Raw TCP (port 5025, Wi-Fi / BLE bridge)"), QStringLiteral("tcp"));
+    transportBox->setCurrentIndex(initScheme == QLatin1String("tcp") ? 1 : 0);
+    form->addRow(tr("Transport"), transportBox);
+
+    auto *portSpin = new QSpinBox(&dlg);
+    portSpin->setRange(1, 65535);
+    portSpin->setValue(initPort);
+    form->addRow(tr("Port"), portSpin);
+
+    connect(transportBox, QOverload<int>::of(&QComboBox::currentIndexChanged), &dlg,
+            [transportBox, portSpin](int i) {
+                const bool ws = transportBox->itemData(i).toString() == QLatin1String("ws");
+                if (ws && portSpin->value() == 5025)
+                    portSpin->setValue(5026);
+                else if (!ws && portSpin->value() == 5026)
+                    portSpin->setValue(5025);
+            });
+
+    lay->addLayout(form);
+
+    auto *note = new QLabel(
+        tr("Enable Wi-Fi SCPI on the meter (Settings -> Wireless Module). "
+           "WebSocket enables low-latency Wi-Fi in Station mode. "
+           "For Bluetooth LE, run OpenOSC's ble_scpi.py bridge and connect to 127.0.0.1:5025 (Raw TCP)."),
+        &dlg);
+    note->setWordWrap(true);
+    note->setProperty("cls", QStringLiteral("dim"));
+    lay->addWidget(note);
+
+    auto *btns = new QHBoxLayout;
+    if (!m_wirelessTargets.isEmpty()) {
+        auto *clearBtn = new QPushButton(tr("Clear history"), &dlg);
+        connect(clearBtn, &QPushButton::clicked, &dlg, [this, clearBtn] {
+            m_wirelessTargets.clear();
+            QSettings().remove(QStringLiteral("link/wirelessTargets"));
+            refreshPorts();
+            clearBtn->setEnabled(false);
+        });
+        btns->addWidget(clearBtn);
+    }
+    btns->addStretch(1);
+    auto *cancelBtn = new QPushButton(tr("Cancel"), &dlg);
+    auto *okBtn = new QPushButton(tr("Connect"), &dlg);
+    okBtn->setProperty("cls", QStringLiteral("primary"));
+    okBtn->setDefault(true);
+    connect(cancelBtn, &QPushButton::clicked, &dlg, &QDialog::reject);
+    connect(okBtn, &QPushButton::clicked, &dlg, &QDialog::accept);
+    btns->addWidget(cancelBtn);
+    btns->addWidget(okBtn);
+    lay->addLayout(btns);
+
+    if (dlg.exec() != QDialog::Accepted) {
+        // Restore selection if the user clicked "Wireless..." in the combo box and cancelled.
+        if (m_ports->currentData().toString() == QLatin1String(kWirelessItemData))
+            m_ports->setCurrentIndex(0);
+        return;
+    }
+
+    QString host = hostBox->currentText().trimmed();
+    if (host.isEmpty())
+        return;
+    QString target;
+    if (ScpiClient::isNetworkTarget(host)) {
+        target = ScpiClient::normalizeTarget(host);
+    } else {
+        const QString scheme = transportBox->currentData().toString();
+        int port = portSpin->value();
+        // If the user typed host:port directly, use that port instead of duplicating it.
+        const int colon = host.lastIndexOf(QLatin1Char(':'));
+        if (colon > 0 && colon + 1 < host.size() && host.indexOf(QLatin1Char(':')) == colon) {
+            bool ok = false;
+            const int parsed = host.mid(colon + 1).toInt(&ok);
+            if (ok && parsed > 0 && parsed <= 65535) {
+                host = host.left(colon).trimmed();
+                port = parsed;
+            }
+        }
+        if (host.isEmpty())
+            return;
+        const QString hostFmt = host.contains(QLatin1Char(':')) && !host.startsWith(QLatin1Char('['))
+                                    ? QStringLiteral("[%1]").arg(host)
+                                    : host;
+        target = scheme == QLatin1String("ws")
+                     ? QStringLiteral("ws://%1:%2/scpi").arg(hostFmt).arg(port)
+                     : QStringLiteral("tcp://%1:%2").arg(hostFmt).arg(port);
+    }
+    rememberWirelessTarget(target);
+    refreshPorts();
+    const int idx = m_ports->findData(target);
+    if (idx >= 0)
+        m_ports->setCurrentIndex(idx);
+    m_userClose = false;
+    m_reTimer->stop();
+    startConnect(target);
 }
 
 void MainWindow::toggleConnect()
@@ -843,27 +1043,43 @@ void MainWindow::toggleConnect()
             emit wantClose();
         return;
     }
+    if (m_connecting) {
+        m_userClose = true;
+        m_reTimer->stop();
+        emit wantClose();
+        return;
+    }
     const QString port = m_ports->currentData().toString();
+    if (port == QLatin1String(kWirelessItemData)) {
+        showWirelessDialog();
+        return;
+    }
     if (port.isEmpty())
         return;
     m_userClose = false;
     m_reTimer->stop();
-    emit wantOpen(port);
+    startConnect(port);
 }
 
 void MainWindow::onOpened(const QString &port)
 {
     m_online = true;
+    m_connecting = false;
     if (port != m_lastPort)
         m_parOurs = false; // another meter: a parallel mode found there is not ours
     m_port = port;
+    if (ScpiClient::isNetworkTarget(port))
+        rememberWirelessTarget(port);
     m_connect->setText(tr("Disconnect"));
+    m_connect->setEnabled(true);
     m_connect->setProperty("cls", QStringLiteral("stop"));
     repolish(m_connect);
     m_ports->setEnabled(false);
     m_refresh->setEnabled(false);
+    if (m_wirelessAct)
+        m_wirelessAct->setEnabled(false);
     setChipState(QStringLiteral("ok"), tr("ONLINE"));
-    setLinkChip(QStringLiteral("#4ade80"), port);
+    setLinkChip(QStringLiteral("#4ade80"), ScpiClient::formatTargetLabel(port));
     m_shotAct->setEnabled(true);
     m_remoteAct->setEnabled(true);
     m_deviceAct->setEnabled(true);
@@ -891,12 +1107,14 @@ void MainWindow::onOpened(const QString &port)
     m_capTries = 0;
     emit wantLatestRequest(4, QStringLiteral("SYST:CAP?"), false, QStringLiteral("cap"));
     m_capTimer->start();
+    m_modePoll->setInterval(ScpiClient::isNetworkTarget(port) ? 5000 : 2000);
     m_modePoll->start();
 }
 
 void MainWindow::onClosed()
 {
     m_online = false;
+    m_connecting = false;
     m_idn.clear();
     m_capsModel.clear();
     if (m_cal) {
@@ -911,6 +1129,8 @@ void MainWindow::onClosed()
     repolish(m_connect);
     m_ports->setEnabled(true);
     m_refresh->setEnabled(true);
+    if (m_wirelessAct)
+        m_wirelessAct->setEnabled(true);
     setChipState(QStringLiteral("stop"), tr("OFFLINE"));
     setLinkChip(QStringLiteral("#64748b"), tr("not connected"));
     m_remoteAct->setChecked(false);
@@ -949,6 +1169,7 @@ void MainWindow::onClosed()
     m_horiz->setOnline(false);
     m_meas->setOnline(false);
     applySwap(false);
+    m_view->resetPan();
     m_view->setTrigger(1, 0.0, false);
     m_statLed->setText(QStringLiteral("<span style=\"color:#64748b\">&#9679;</span>"));
     m_statTrig->setText(tr("offline"));
@@ -1031,6 +1252,17 @@ void MainWindow::onAcqStatus(const QString &stat)
 
 void MainWindow::onFailed(const QString &what)
 {
+    m_connecting = false;
+    if (!m_online) {
+        m_connect->setText(tr("Connect"));
+        m_connect->setEnabled(true);
+        m_connect->setProperty("cls", QStringLiteral("primary"));
+        repolish(m_connect);
+        m_ports->setEnabled(true);
+        m_refresh->setEnabled(true);
+        if (m_wirelessAct)
+            m_wirelessAct->setEnabled(true);
+    }
     setChipState(QStringLiteral("wait"), tr("ERROR"));
     setLinkChip(QStringLiteral("#f87171"), tr("link error"));
     const QString w = what.toLower();
@@ -1229,6 +1461,7 @@ void MainWindow::setMeterMode(const QString &mode)
     if (m_menus)
         m_menus->refresh(); // rows come and go with the mode
     if (scope) {
+        m_view->resetPan(); // FramePump::start() resets m_viewShift to 0
         emit wantPumpStart();
     } else {
         emit wantPumpStop(); // the link may have stayed up: no scope traffic in DMM/GEN
@@ -1328,9 +1561,11 @@ void MainWindow::showDeviceInfo()
                                         "Boot timing (SYST:BOOT?)",
                                         "Stalls (SYST:STAL?)",
                                         "Core clock MHz (SYST:CLOC:MODE?)",
-                                        "SCPI version (SYST:VERS?)"};
+                                        "SCPI version (SYST:VERS?)",
+                                        "Wireless link (SYST:WIRE:STAT?)"};
     static const char *const cmds[] = {"*IDN?",      "SYST:PERF?",      "SYST:MEM?", "SYST:BOOT?",
-                                       "SYST:STAL?", "SYST:CLOC:MODE?", "SYST:VERS?"};
+                                       "SYST:STAL?", "SYST:CLOC:MODE?", "SYST:VERS?",
+                                       "SYST:WIRE:STAT?"};
     constexpr int n = int(sizeof cmds / sizeof *cmds);
     if (!m_info) {
         m_info = new QDialog(this);
@@ -1421,7 +1656,8 @@ void MainWindow::onResponse(qint64 cookie, const QString &cmd, const QString &an
         if (parts.size() >= 4 && !m_port.isEmpty())
             setLinkChip(QStringLiteral("#4ade80"),
                         QStringLiteral("%1 - %2 %3")
-                            .arg(m_port, parts.at(0).trimmed(), parts.at(3).trimmed()));
+                            .arg(ScpiClient::formatTargetLabel(m_port),
+                                 parts.at(0).trimmed(), parts.at(3).trimmed()));
         updateAnalysis(); // the guide's model, when SYST:CAP? is not served
     }
 }

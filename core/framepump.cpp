@@ -60,6 +60,7 @@ FramePump::FramePump(QObject *parent)
     connect(&m_setupRetry, &QTimer::timeout, this, [this] {
         if (!m_active || !m_client)
             return;
+        ++m_gen; // drop any earlier SDisp/SBase burst so it cannot collide with this retry
         m_dispGot = 0;
         m_setupMask = 0;
         m_client->submit(QStringLiteral("CHAN1:DISP?"), cookie(SDisp, 1), true, false,
@@ -90,6 +91,47 @@ void FramePump::setClient(ScpiClient *client)
 void FramePump::setPoints(int points)
 {
     m_points = qMax(0, points); // applied at the next context send
+}
+
+bool FramePump::wireless() const
+{
+    return m_client && m_client->isWireless();
+}
+
+int FramePump::watchdogMs() const
+{
+    if (!wireless())
+        return 4000;
+    if (m_running && !m_rolling && m_scal > 0.0) {
+        const int recMs = qMin(201000, int(std::ceil(10.0 * m_scal * 1000.0)));
+        return qMax(10000, 6000 + recMs);
+    }
+    return 10000;
+}
+
+void FramePump::updateRecordWait()
+{
+    if (!m_client)
+        return;
+    if (wireless() && m_running && !m_rolling && m_scal > 0.0) {
+        const int recMs = qMin(201000, int(std::ceil(10.0 * m_scal * 1000.0)));
+        m_client->setRecordWaitMs(recMs + 2000);
+    } else {
+        m_client->setRecordWaitMs(0);
+    }
+}
+
+int FramePump::effectivePoints() const
+{
+    if (wireless())
+        return m_points > 0 ? qMin(m_points, 400) : 400;
+    return m_points;
+}
+
+bool FramePump::measDue() const
+{
+    const int gapMs = wireless() ? 600 : 250;
+    return !m_measClock.isValid() || m_measClock.elapsed() >= gapMs;
 }
 
 void FramePump::start()
@@ -128,6 +170,8 @@ void FramePump::start()
     m_recPending = 0;
     m_frames = 0;
     m_rate.start();
+    m_statTimer.setInterval(wireless() ? 1000 : 500);
+    m_refresh.setInterval(wireless() ? 3000 : 1500);
     m_statTimer.start();
     // Full state read and capability probe first (pump lane, quiet).
     // A missing query answers NAN and pushes -113: *CLS clears those so a
@@ -141,6 +185,9 @@ void FramePump::start()
     m_alignHit = m_alignMiss = 0;
     m_pollClock.start();
     m_measClock.invalidate();
+    // Query TIM:SCAL? first so m_client->setRecordWaitMs() is armed before the
+    // WAV:FRAM? / WAV:ENV? capability probes reach the wire at slow timebases (>= 500 ms/div).
+    m_client->submit(QStringLiteral("TIM:SCAL?"), cookie(SScal, 0), true, false, true);
     for (int i = 0; i < DeviceState::kPollCount; ++i)
         if (pollServed(i))
             submitPoll(i, SPoll, false);
@@ -149,23 +196,31 @@ void FramePump::start()
                                         "WAV:ENV? 100", "WAV:MEAS?"};
     for (int i = 0; i < 5; ++i)
         m_client->submit(QLatin1String(kCaps[i]), cookie(SCap, i), true, false, true);
-    // Keep the WAV:FRAM? / WAV:ENV? probes tiny instead of 128 KB if POIN was 0;
-    // sendSetup() restores WAV:POIN 0 and the screen window right after.
-    m_client->submit(QStringLiteral("WAV:STAR 1"), 0, false, false, true);
-    m_client->submit(QStringLiteral("WAV:STOP 100"), 0, false, false, true);
-    m_client->submit(QStringLiteral("WAV:POIN 100"), 0, false, false, true);
-    m_client->submit(QLatin1String(kCaps[5]), cookie(SCap, 5), true, true, true);
-    m_client->submit(QLatin1String(kCaps[6]), cookie(SCap, 6), true, true, true);
-    m_client->submit(QLatin1String(kCaps[7]), cookie(SCap, 7), true, false, true);
-    m_client->submit(QStringLiteral("*CLS"), 0, false, false, true);
+    if (!wireless()) {
+        // Keep the WAV:FRAM? / WAV:ENV? probes tiny instead of 128 KB if POIN was 0;
+        // sendSetup() restores WAV:POIN 0 and the screen window right after.
+        m_client->submit(QStringLiteral("WAV:STAR 1"), 0, false, false, true);
+        m_client->submit(QStringLiteral("WAV:STOP 100"), 0, false, false, true);
+        m_client->submit(QStringLiteral("WAV:POIN 100"), 0, false, false, true);
+        m_client->submit(QLatin1String(kCaps[5]), cookie(SCap, 5), true, true, true);
+        m_client->submit(QLatin1String(kCaps[6]), cookie(SCap, 6), true, true, true);
+        m_client->submit(QLatin1String(kCaps[7]), cookie(SCap, 7), true, false, true);
+        m_client->submit(QStringLiteral("*CLS"), 0, false, false, true);
+    }
+    const int pts = effectivePoints();
     emit info(QStringLiteral(". pump start (%1 pts/ch cap)")
-                  .arg(m_points > 0 ? QString::number(m_points)
-                                    : QStringLiteral("full window")));
-    // Which channels are displayed decides what gets read every cycle.
-    m_client->submit(QStringLiteral("CHAN1:DISP?"), cookie(SDisp, 1), true, false,
-                     false);
-    m_client->submit(QStringLiteral("CHAN2:DISP?"), cookie(SDisp, 2), true, false,
-                     false);
+                  .arg(pts > 0 ? QString::number(pts)
+                               : QStringLiteral("full window")));
+    // On wireless, CHAN*:DISP? is queued once SYST:CAP? answers so slow timebases do not
+    // block behind redundant 20 s WAV:FRAM? / WAV:ENV? capability probes.
+    if (!wireless()) {
+        // Which channels are displayed decides what gets read every cycle.
+        m_client->submit(QStringLiteral("CHAN1:DISP?"), cookie(SDisp, 1), true, false,
+                         false);
+        m_client->submit(QStringLiteral("CHAN2:DISP?"), cookie(SDisp, 2), true, false,
+                         false);
+    }
+    m_setupRetry.setInterval(wireless() ? 5000 : 2000);
     m_setupRetry.start(); // Recover if startup resync drops CHAN*:DISP?
 }
 
@@ -200,6 +255,7 @@ void FramePump::sendSetup(bool quiet)
         return;
     }
     m_setupRetry.stop();
+    m_watchdog.start(watchdogMs());
     // Horizontal truth for the screen window, then the WAV context. POIN 0
     // first so the barrier PRE reports the raw record (count + base
     // interval); the screen STAR/STOP follow once those are known.
@@ -233,7 +289,7 @@ void FramePump::resyncSetup()
     m_preCache[1].clear();
     m_client->submit(QStringLiteral("CHAN1:DISP?"), cookie(SDisp, 1), true, false, true);
     m_client->submit(QStringLiteral("CHAN2:DISP?"), cookie(SDisp, 2), true, false, true);
-    m_watchdog.start(4000);
+    m_watchdog.start(watchdogMs());
 }
 
 void FramePump::sendWindow(const QString &leadSet, bool ahead, bool checkRec)
@@ -277,13 +333,16 @@ void FramePump::sendWindow(const QString &leadSet, bool ahead, bool checkRec)
     // Windows that fit the cap are fetched raw (POIN 0, stride 1): sinc
     // reconstruction is only legal on raw samples, and the display never
     // zooms into decimated points (Architecture).
-    const int poin = m_winCount <= m_points ? 0 : m_points;
+    const int pts = effectivePoints();
+    const int poin = (pts > 0 && m_winCount > pts) ? pts : 0;
     m_winPoin = poin;
     if (!checkRec || poin > 0)
         m_client->submit(QStringLiteral("WAV:POIN %1").arg(poin), 0, false, false,
                          true, key, ahead);
     m_client->submit(QStringLiteral("WAV:STAR?"), cookie(SWin, 0), true, false, true,
                      key, ahead);
+    if (!m_idle)
+        m_watchdog.start(watchdogMs());
     emit info(QStringLiteral(". window STAR %1 STOP %2 of %3 (%4 s/div, trig %5%)")
                   .arg(m_winStart)
                   .arg(m_winStart + m_winCount - 1)
@@ -329,8 +388,9 @@ void FramePump::computeScreenWindow()
     // screen each side while that stays within the point cap, at least 16
     // raw samples (more than the 10-lobe kernel) otherwise.
     int margin = n / 2;
-    if (n + 2 * margin > m_points)
-        margin = qMax(16, (m_points - n) / 2);
+    const int pts = effectivePoints();
+    if (pts > 0 && n + 2 * margin > pts)
+        margin = qMax(16, (pts - n) / 2);
     const int first = qBound(1, start - margin, m_recN);
     const int last = qBound(first, start + n - 1 + margin, m_recN);
     m_winStart = first;
@@ -346,6 +406,7 @@ void FramePump::kickCycle()
     const bool roll = rolling();
     if (roll != m_rolling) {
         m_rolling = roll;
+        updateRecordWait();
         emit info(roll ? QStringLiteral(". roll mode on (%1 s/div, Auto)").arg(m_scal)
                        : QStringLiteral(". roll mode off"));
         emit status(roll ? QStringLiteral("ROLL") : QStringLiteral("RUN"));
@@ -357,20 +418,33 @@ void FramePump::kickCycle()
             m_ovDue = true;
             m_client->submit(QStringLiteral("WAV:POIN 0"), 0, false, false, true);
             m_client->submit(QStringLiteral("WAV:PRE?"), cookie(SBase, 0), true, false, true);
-            m_watchdog.start(4000);
+            m_watchdog.start(watchdogMs());
             return;
         }
     }
     m_cycle = WaveFrame{};
     m_cycle.snapMs = QDateTime::currentMSecsSinceEpoch();
     m_cycleCh = -1;
+    m_cycleUsedView = false;
     m_cycleStopwatch.restart();
-    m_watchdog.start(4000);
-    m_client->submit(QStringLiteral("WAV:SNAP"), 0, false, false, true);
-    if (m_caps.frame && !m_rolling)
+    m_watchdog.start(watchdogMs());
+    const bool useView = wireless() && m_caps.view && !m_rolling && m_running
+                         && m_winCount > effectivePoints()
+                         && !(m_caps.meas && m_settle == 0 && measDue());
+    if (useView) {
+        // WAV:VIEW? stages min/max pairs and releases the record lease immediately so
+        // the meter keeps acquiring while the block transfers over Wi-Fi/BLE.
+        m_cycleUsedView = true;
+        m_client->submit(QStringLiteral("WAV:VIEW? %1").arg(qBound(100, effectivePoints(), 1024)),
+                         cookie(CFram, 0), true, true, true);
+    } else if (m_caps.frame && !m_rolling) {
+        if (!wireless())
+            m_client->submit(QStringLiteral("WAV:SNAP"), 0, false, false, true);
         m_client->submit(QStringLiteral("WAV:FRAM?"), cookie(CFram, 0), true, true, true);
-    else
+    } else {
+        m_client->submit(QStringLiteral("WAV:SNAP"), 0, false, false, true);
         m_client->submit(QStringLiteral("WAV:SEQ?"), cookie(SSeq, 0), true, false, true);
+    }
 }
 
 void FramePump::capsDone()
@@ -465,9 +539,27 @@ void FramePump::onText(qint64 cookieV, const QString &cmd, const QString &answer
                          &m_caps.peak, nullptr, nullptr, &m_caps.meas};
         if (ch >= 0 && ch < 8 && flags[ch])
             *flags[ch] = have;
-        if (ch == 3)
+        if (ch == 3) {
             m_caps.parseCap(answer);
-        if (++m_capGot == 8) {
+            if (wireless()) {
+                if (m_caps.cap) {
+                    // SYST:CAP? already reported WAVE/ENV/VIEW/MEAS: skip the slow startup
+                    // WAV:FRAM? / WAV:ENV? probes (which block for up to 201 s at slow timebases).
+                    m_capGot += 3;
+                } else {
+                    m_client->submit(QStringLiteral("WAV:STAR 1"), 0, false, false, true);
+                    m_client->submit(QStringLiteral("WAV:STOP 100"), 0, false, false, true);
+                    m_client->submit(QStringLiteral("WAV:POIN 100"), 0, false, false, true);
+                    m_client->submit(QStringLiteral("WAV:FRAM?"), cookie(SCap, 5), true, true, true);
+                    m_client->submit(QStringLiteral("WAV:ENV? 100"), cookie(SCap, 6), true, true, true);
+                    m_client->submit(QStringLiteral("WAV:MEAS?"), cookie(SCap, 7), true, false, true);
+                }
+                m_client->submit(QStringLiteral("*CLS"), 0, false, false, true);
+                m_client->submit(QStringLiteral("CHAN1:DISP?"), cookie(SDisp, 1), true, false, false);
+                m_client->submit(QStringLiteral("CHAN2:DISP?"), cookie(SDisp, 2), true, false, false);
+            }
+        }
+        if (++m_capGot >= 8 && !m_caps.done) {
             capsDone();
         }
         return;
@@ -499,7 +591,7 @@ void FramePump::onText(qint64 cookieV, const QString &cmd, const QString &answer
     if (!current(cookieV))
         return;
     if (!m_idle)
-        m_watchdog.start(4000); // idle: only the status poll talks, no stall
+        m_watchdog.start(watchdogMs()); // idle: only the status poll talks, no stall
 
     if (step == SDisp) {
         m_chOn[ch - 1] = answer.startsWith(QLatin1Char('1')) || answer == QLatin1String("ON")
@@ -512,6 +604,7 @@ void FramePump::onText(qint64 cookieV, const QString &cmd, const QString &answer
             if (step == RScal && m_scal > 0.0 && std::abs(v - m_scal) > 1e-9 * v)
                 m_recPoll = true;
             m_scal = v;
+            updateRecordWait();
             m_setupMask |= 1;
             m_refreshMask |= 1;
         }
@@ -606,6 +699,20 @@ void FramePump::onText(qint64 cookieV, const QString &cmd, const QString &answer
                 baseOk = true;
             }
         }
+        // At slow timebases (>= 200 ms/div, not rolling), a repeated WAV:PRE? after the
+        // startup capability probe times out at OpenOSC's 1 s legacy wait and answers NAN.
+        // Fall back to ACQ:SRAT? and ACQ:MDEP? already polled at start.
+        if (!baseOk && (m_state.tele.known & (1 << DeviceState::YSrat)) && m_state.tele.srat > 0.0
+            && (m_state.tele.known & (1 << DeviceState::YMdep)) && m_state.tele.mdep > 0) {
+            m_recN = m_state.tele.mdep;
+            m_baseInt = 1.0 / m_state.tele.srat;
+            m_setupMask |= 4;
+            baseOk = true;
+            emit info(QStringLiteral(". base PRE %1: using ACQ:SRAT/MDEP (%2 pts, %3 s/pt)")
+                          .arg(answer)
+                          .arg(m_recN)
+                          .arg(m_baseInt));
+        }
         if (baseOk && (m_setupMask & 7) == 7) {
             computeScreenWindow();
             sendWindow(QString(), false, false);
@@ -649,6 +756,28 @@ void FramePump::onText(qint64 cookieV, const QString &cmd, const QString &answer
                     sendWindow(QString(), false, false);
                 }
             }
+        } else if (!rolling() && m_scal >= 0.2 * (1.0 - 1e-6)) {
+            // At slow timebases (>= 200 ms/div), WAV:PRE? can answer NAN after 1 s: refresh
+            // ACQ:SRAT? and ACQ:MDEP? and apply them if already known.
+            submitPoll(DeviceState::kTeleBase + DeviceState::YSrat, SPoll, false);
+            submitPoll(DeviceState::kTeleBase + DeviceState::YMdep, SPoll, false);
+            if ((m_state.tele.known & (1 << DeviceState::YSrat)) && m_state.tele.srat > 0.0
+                && (m_state.tele.known & (1 << DeviceState::YMdep)) && m_state.tele.mdep > 0) {
+                const int count = m_state.tele.mdep;
+                const double xinc = 1.0 / m_state.tele.srat;
+                const bool sameRate = std::abs(xinc - m_baseInt) <= 1e-6 * xinc;
+                if (count != m_recN || !sameRate) {
+                    m_recN = count;
+                    m_baseInt = xinc;
+                    if (step == SRec) {
+                        m_recChanged = true;
+                    } else if (m_running && !m_manualWin) {
+                        m_ovDue = true;
+                        computeScreenWindow();
+                        sendWindow(QString(), false, false);
+                    }
+                }
+            }
         }
     } else if (step == SWin) {
         // Window applied. Drop anything a mid-flight cycle still expects
@@ -689,6 +818,7 @@ void FramePump::onText(qint64 cookieV, const QString &cmd, const QString &answer
         const double v = answer.toDouble();
         if (v > 0.0) {
             m_scal = v;
+            updateRecordWait();
             m_offs = (0.5 - m_pos / 100.0) * 10.0 * m_scal;
         }
         ++m_gen;
@@ -828,7 +958,7 @@ void FramePump::onRaw(qint64 cookieV, const QString &cmd, const QByteArray &data
     }
     if (!current(cookieV))
         return;
-    m_watchdog.start(4000);
+    m_watchdog.start(watchdogMs());
     const int step = int((cookieV >> 8) & 0xff);
     const int ch = int(cookieV & 0xff);
     if (step == CFram) {
@@ -924,7 +1054,8 @@ void FramePump::readRoll(const QString &pre)
     const int n = qMin(count, screenN);
     m_winStart = count - n + 1;
     m_winCount = n;
-    m_winPoin = n <= m_points ? 0 : m_points;
+    const int pts = effectivePoints();
+    m_winPoin = (pts > 0 && n > pts) ? pts : 0;
     const double right = (1.0 - m_pos / 100.0) * 10.0 * m_scal;
     m_recT0 = right - double(count - 1) * m_baseInt;
     m_cyclePending = 0;
@@ -1083,8 +1214,9 @@ void FramePump::handleFrameBlock(const QByteArray &data)
                           .arg(m_nanSkips));
         m_nanSkips = 0;
         if (seq != m_seq) {
+            const int slowMs = wireless() ? 2500 : 500;
             if (m_running
-                && (waited || (m_newSeqClock.isValid() && m_newSeqClock.elapsed() >= 500)))
+                && (waited || (m_newSeqClock.isValid() && m_newSeqClock.elapsed() >= slowMs)))
                 m_ovDue = true;
             m_newSeqClock.restart();
         }
@@ -1291,8 +1423,7 @@ void FramePump::frameDone()
         m_client->submit(QStringLiteral("TRIG:STAT?"), cookie(RStat, 0), true, false,
                          true);
     }
-    if (m_caps.meas && !m_rolling && m_cycle.settled
-        && (!m_measClock.isValid() || m_measClock.elapsed() >= 250)) {
+    if (m_caps.meas && !m_rolling && !m_cycleUsedView && m_cycle.settled && measDue()) {
         bool any = false;
         for (int i = 0; i < 2; ++i) {
             if (!m_chOn[i] || !m_cycle.ch[i].valid || m_cycle.ch[i].stride <= 1)
@@ -1385,6 +1516,7 @@ void FramePump::stepTimeScale(double s)
     if (s <= 0.0)
         return;
     m_scal = ladderStep(s, 0); // snap: firmware range is the 1-2-5 ladder
+    updateRecordWait();
     // Answers already in flight describe the old timebase: a late RScal
     // would undo m_scal and a stale refresh pair would end the hold early.
     // New gen drops them (the window group below is sent under it).
@@ -1484,6 +1616,7 @@ void FramePump::onStatus(const QString &answer, bool barrier)
     bool resumed = false;
     if (run != m_running) {
         m_running = run;
+        updateRecordWait();
         emit info(run ? QStringLiteral(". acquisition running (%1)").arg(answer)
                       : QStringLiteral(". acquisition stopped"));
         if (run) {
@@ -1535,7 +1668,7 @@ void FramePump::startRecordFetch(bool deep)
     if (!deep && m_recN > 0 && m_baseInt > 0.0 && m_caps.env) {
         m_client->submit(QStringLiteral("WAV:ENV? 400"), cookie(KEnv, 0), true, true,
                          true, key, true);
-        m_watchdog.start(4000);
+        m_watchdog.start(watchdogMs());
         return;
     }
     if (!deep && m_recN > 0 && m_baseInt > 0.0) {
@@ -1577,7 +1710,7 @@ void FramePump::startRecordFetch(bool deep)
             kickCycle();
             return;
         }
-        m_watchdog.start(4000);
+        m_watchdog.start(watchdogMs());
         return;
     }
     // Stopped deep fetch: STOP or SSet released the lease, and the stopped
@@ -1587,7 +1720,7 @@ void FramePump::startRecordFetch(bool deep)
     m_client->submit(QStringLiteral("WAV:SEQ?"), cookie(KSeq, 0), true, false, true, key,
                      true);
     // A chain that never answers must not stall the pump for good.
-    m_watchdog.start(4000);
+    m_watchdog.start(watchdogMs());
 }
 
 bool FramePump::dropRecord()
@@ -1985,7 +2118,8 @@ bool FramePump::applyTrigPoll(int idx, const QString &answer)
 
 void FramePump::pollTick()
 {
-    if (!m_active || !m_client || m_pollClock.elapsed() < kPollGapMs)
+    const int gapMs = wireless() ? 300 : kPollGapMs;
+    if (!m_active || !m_client || m_pollClock.elapsed() < gapMs)
         return;
     m_pollClock.restart();
     for (int n = 0; n < DeviceState::kPollCount && !pollServed(m_pollIdx); ++n)
@@ -2246,6 +2380,17 @@ void FramePump::onResynced()
         return;
     emit info(QStringLiteral(". pump restart after resync"));
     ++m_gen; // the dropped requests never answer
+    if (wireless()) {
+        // Drop stale pump queries queued during resync (e.g. from onWatchdog) and re-read
+        // sample rate, memory depth and TIM:SCAL? before kicking the next slow frame query.
+        if (m_client) {
+            m_client->dropPumpWork();
+            submitPoll(DeviceState::kTeleBase + DeviceState::YSrat, SPoll, false);
+            submitPoll(DeviceState::kTeleBase + DeviceState::YMdep, SPoll, false);
+        }
+        resyncSetup();
+        return;
+    }
     restartAfterBarrier();
 }
 

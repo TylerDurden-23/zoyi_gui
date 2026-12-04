@@ -4,14 +4,16 @@
 #include <QElapsedTimer>
 #include <QObject>
 #include <QSerialPort>
+#include <QTcpSocket>
 #include <QTimer>
 #include <deque>
 
-// UI-free SCPI-over-CDC-serial client for the ZT703S/ZT706S.
+// UI-free SCPI client for the ZT703S/ZT706S over USB CDC serial or the
+// OpenOSC ESP32-C3 Wireless Module (raw TCP port 5025, WebSocket port 5026).
 //
 // Lives in a worker thread (moveToThread): slots run there, signals are
 // queued to listeners. Serial framing: 115200 8N1, DTR asserted, LF line endings, input flushed
-// 200 ms after open.
+// 200 ms after open. Network targets use "tcp://host[:5025]" or "ws://host[:5026][/scpi]".
 //
 // Task flow: command()/query()/submit() enqueue; the head task is written,
 // a per-task timeout arms, and the first complete reply finishes a query.
@@ -42,8 +44,15 @@
 class ScpiClient : public QObject {
     Q_OBJECT
 public:
+    enum class Transport { Serial, Tcp, WebSocket };
+
     explicit ScpiClient(QObject *parent = nullptr);
     ~ScpiClient() override;
+
+    static bool isNetworkTarget(const QString &target);
+    static QString normalizeTarget(const QString &raw);
+    static QString formatTargetLabel(const QString &target);
+    bool isWireless() const { return m_transport != Transport::Serial; }
 
 signals:
     void opened(const QString &port);
@@ -80,9 +89,16 @@ public slots:
     void dropQueued(const QString &coalesceKey); // remove same-key queued tasks
     void setPipelineDepth(int depth) { m_depth = qMax(1, depth); }
     int pipelineDepth() const { return m_depth; }
+    // Extra wait time for slow waveform queries (WAV:FRAM?/VIEW?/ENV?) in RUN at slow timebases.
+    void setRecordWaitMs(int ms) { m_recordWaitMs = qBound(0, ms, 205000); }
 
 private slots:
     void onReadyRead();
+    void onSockConnected();
+    void onSockDisconnected();
+    void onSockReadyRead();
+    void onSockError(QAbstractSocket::SocketError error);
+    void onConnectTimeout();
     void onBytesWritten(qint64 bytes);
     void onTimeout();
     void afterDtr(); // post-open settle: flush stale input, announce the link
@@ -127,8 +143,39 @@ private:
     void drainAfterQuietNan(const QString &cmd);
     void finishCurrent();
     bool tryReadBlock(); // consume one '#<d><len><data><LF>' for the head task
+    void processRx(bool gotBytes);
+
+    bool isTransportOpen() const;
+    bool isConnecting() const;
+    int silentLimitMs() const;
+    int taskTimeoutMs(const Task &t) const;
+    bool hasSlowQueryInFlight() const;
+    qint64 writeWire(const QByteArray &bytes);
+    QString transportError() const;
+    qint64 transportBytesToWrite() const;
+    void closeTransport();
+    void sendWsHandshake();
+    void handleWsHandshake();
+    bool drainWsFrames();
+    static QByteArray makeWsFrame(quint8 opcode, const QByteArray &payload);
+    static bool parseNetworkTarget(const QString &target, Transport &transport,
+                                   QString &host, quint16 &port, QString &path);
+
+    Transport m_transport = Transport::Serial;
+    QString m_target;
+    QString m_netHost;
+    quint16 m_netPort = 0;
+    QString m_wsPath;
+    QByteArray m_wsAccept;
+    QByteArray m_wsRx;
+    bool m_wsReady = false;
+    bool m_netConnecting = false;
+    bool m_resyncSlow = false; // resync started from a slow query (WAV:FRAM?/WAV:VIEW?/WAV:ENV?)
+    QElapsedTimer m_wsPingClock; // rate-limit WebSocket keepalive PING frames
 
     QSerialPort m_port;
+    QTcpSocket m_sock;
+    QTimer m_connectTimer; // 5 s TCP connect + WebSocket handshake timeout
     QTimer m_timer;    // per-task timeout
     QTimer m_dtrTimer; // 200 ms post-open settle
     QTimer m_resyncTimer; // re-sends the resync probe while no marker comes
@@ -145,6 +192,8 @@ private:
     QElapsedTimer m_writeFailClock; // since the first of m_writeFails
     int m_writeFails = 0;           // write failures since bytes last moved
     static constexpr int kSilentMs = 210000; // past FRAM?/ENV?'s longest wait (1 s + 201 s record)
+    static constexpr int kWirelessSilentMs = 15000; // silent Wi-Fi drop detection
+    static constexpr int kWsPingMs = 5000;          // WebSocket keepalive PING interval when idle
     bool m_losing = false; // linkLost running (close can raise errors)
     bool m_closing = false; // leaveThenClose: only its OFF goes out
     std::deque<Task> m_queue;    // UI lane: user commands, error checks
@@ -157,6 +206,7 @@ private:
     qint64 m_wireDone = 0;   // bytes the port reported written
     int m_depth = 8;         // max outstanding pump-lane replies
     int m_timeoutMs = 1500;
+    int m_recordWaitMs = 0;  // added to m_timeoutMs for slow waveform queries over wireless
     int m_errDrain = 0;
     bool m_autoErrCheck = true;
 };

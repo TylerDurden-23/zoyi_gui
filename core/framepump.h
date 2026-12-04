@@ -213,6 +213,11 @@ private:
     bool dropRecord();
     void restartAfterBarrier(); // gen bumped by the caller: window or new cycle
     void resumeFromIdle();  // stopped -> running: screen window, cycles again
+    int watchdogMs() const;
+    int effectivePoints() const;
+    bool wireless() const;
+    bool measDue() const;
+    void updateRecordWait();
     static double ladderStep(double cur, int dir); // 1-2-5, 10 ns .. 20 s
 
     ScpiClient *m_client = nullptr;
@@ -275,6 +280,7 @@ private:
     int m_preAge[2] = {0, 0};
     bool m_cyclePreOk[2] = {false, false};
     bool m_cyclePeak[2] = {false, false};
+    bool m_cycleUsedView = false; // WAV:VIEW? released the lease: skip WAV:MEAS? on this frame
     int m_cyclePending = 0; // DATA? answers still due this cycle
     int m_minCycleMs = 33; // rate cap (~30 f/s) - device + render politeness
     // Roll mode: the record grows (then slides) every SNAP. Each cycle
