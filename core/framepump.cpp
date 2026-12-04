@@ -98,24 +98,28 @@ bool FramePump::wireless() const
     return m_client && m_client->isWireless();
 }
 
+// RUN: FRAM?/VIEW?/ENV? wait for a fresh record up to 1 s + record + max(1 s, record / 4), record <= 200 s, then NAN.
+int FramePump::recordWaitMs() const
+{
+    const double recMs = qMin(200000.0, 10.0 * m_scal * 1000.0);
+    return 1000 + int(std::ceil(recMs + qMax(1000.0, recMs / 4.0)));
+}
+
 int FramePump::watchdogMs() const
 {
-    if (!wireless())
-        return 4000;
-    if (m_running && !m_rolling && m_scal > 0.0) {
-        const int recMs = qMin(201000, int(std::ceil(10.0 * m_scal * 1000.0)));
-        return qMax(10000, 6000 + recMs);
-    }
-    return 10000;
+    const int base = wireless() ? 10000 : 4000;
+    // Outlasts a slow query's own timeout (client timeout + recordWaitMs() + 2 s); shorter waits fit in base.
+    if (m_running && !m_rolling && m_scal > 0.0 && recordWaitMs() > 3000)
+        return qMax(base, 6000 + recordWaitMs());
+    return base;
 }
 
 void FramePump::updateRecordWait()
 {
     if (!m_client)
         return;
-    if (wireless() && m_running && !m_rolling && m_scal > 0.0) {
-        const int recMs = qMin(201000, int(std::ceil(10.0 * m_scal * 1000.0)));
-        m_client->setRecordWaitMs(recMs + 2000);
+    if (m_running && !m_rolling && m_scal > 0.0) {
+        m_client->setRecordWaitMs(recordWaitMs() + 2000);
     } else {
         m_client->setRecordWaitMs(0);
     }
@@ -196,30 +200,11 @@ void FramePump::start()
                                         "WAV:ENV? 100", "WAV:MEAS?"};
     for (int i = 0; i < 5; ++i)
         m_client->submit(QLatin1String(kCaps[i]), cookie(SCap, i), true, false, true);
-    if (!wireless()) {
-        // Keep the WAV:FRAM? / WAV:ENV? probes tiny instead of 128 KB if POIN was 0;
-        // sendSetup() restores WAV:POIN 0 and the screen window right after.
-        m_client->submit(QStringLiteral("WAV:STAR 1"), 0, false, false, true);
-        m_client->submit(QStringLiteral("WAV:STOP 100"), 0, false, false, true);
-        m_client->submit(QStringLiteral("WAV:POIN 100"), 0, false, false, true);
-        m_client->submit(QLatin1String(kCaps[5]), cookie(SCap, 5), true, true, true);
-        m_client->submit(QLatin1String(kCaps[6]), cookie(SCap, 6), true, true, true);
-        m_client->submit(QLatin1String(kCaps[7]), cookie(SCap, 7), true, false, true);
-        m_client->submit(QStringLiteral("*CLS"), 0, false, false, true);
-    }
     const int pts = effectivePoints();
     emit info(QStringLiteral(". pump start (%1 pts/ch cap)")
                   .arg(pts > 0 ? QString::number(pts)
                                : QStringLiteral("full window")));
-    // On wireless, CHAN*:DISP? is queued once SYST:CAP? answers so slow timebases do not
-    // block behind redundant 20 s WAV:FRAM? / WAV:ENV? capability probes.
-    if (!wireless()) {
-        // Which channels are displayed decides what gets read every cycle.
-        m_client->submit(QStringLiteral("CHAN1:DISP?"), cookie(SDisp, 1), true, false,
-                         false);
-        m_client->submit(QStringLiteral("CHAN2:DISP?"), cookie(SDisp, 2), true, false,
-                         false);
-    }
+    // CHAN*:DISP? follows SYST:CAP?: slow timebases must not block it behind 20 s probes.
     m_setupRetry.setInterval(wireless() ? 5000 : 2000);
     m_setupRetry.start(); // Recover if startup resync drops CHAN*:DISP?
 }
@@ -541,23 +526,21 @@ void FramePump::onText(qint64 cookieV, const QString &cmd, const QString &answer
             *flags[ch] = have;
         if (ch == 3) {
             m_caps.parseCap(answer);
-            if (wireless()) {
-                if (m_caps.cap) {
-                    // SYST:CAP? already reported WAVE/ENV/VIEW/MEAS: skip the slow startup
-                    // WAV:FRAM? / WAV:ENV? probes (which block for up to 201 s at slow timebases).
-                    m_capGot += 3;
-                } else {
-                    m_client->submit(QStringLiteral("WAV:STAR 1"), 0, false, false, true);
-                    m_client->submit(QStringLiteral("WAV:STOP 100"), 0, false, false, true);
-                    m_client->submit(QStringLiteral("WAV:POIN 100"), 0, false, false, true);
-                    m_client->submit(QStringLiteral("WAV:FRAM?"), cookie(SCap, 5), true, true, true);
-                    m_client->submit(QStringLiteral("WAV:ENV? 100"), cookie(SCap, 6), true, true, true);
-                    m_client->submit(QStringLiteral("WAV:MEAS?"), cookie(SCap, 7), true, false, true);
-                }
-                m_client->submit(QStringLiteral("*CLS"), 0, false, false, true);
-                m_client->submit(QStringLiteral("CHAN1:DISP?"), cookie(SDisp, 1), true, false, false);
-                m_client->submit(QStringLiteral("CHAN2:DISP?"), cookie(SDisp, 2), true, false, false);
+            if (m_caps.cap) {
+                // SYST:CAP? already reported WAVE/ENV/VIEW/MEAS: skip the slow startup
+                // WAV:FRAM? / WAV:ENV? probes (which block for up to 251 s at slow timebases).
+                m_capGot += 3;
+            } else {
+                m_client->submit(QStringLiteral("WAV:STAR 1"), 0, false, false, true);
+                m_client->submit(QStringLiteral("WAV:STOP 100"), 0, false, false, true);
+                m_client->submit(QStringLiteral("WAV:POIN 100"), 0, false, false, true);
+                m_client->submit(QStringLiteral("WAV:FRAM?"), cookie(SCap, 5), true, true, true);
+                m_client->submit(QStringLiteral("WAV:ENV? 100"), cookie(SCap, 6), true, true, true);
+                m_client->submit(QStringLiteral("WAV:MEAS?"), cookie(SCap, 7), true, false, true);
             }
+            m_client->submit(QStringLiteral("*CLS"), 0, false, false, true);
+            m_client->submit(QStringLiteral("CHAN1:DISP?"), cookie(SDisp, 1), true, false, false);
+            m_client->submit(QStringLiteral("CHAN2:DISP?"), cookie(SDisp, 2), true, false, false);
         }
         if (++m_capGot >= 8 && !m_caps.done) {
             capsDone();
@@ -2380,18 +2363,14 @@ void FramePump::onResynced()
         return;
     emit info(QStringLiteral(". pump restart after resync"));
     ++m_gen; // the dropped requests never answer
-    if (wireless()) {
-        // Drop stale pump queries queued during resync (e.g. from onWatchdog) and re-read
-        // sample rate, memory depth and TIM:SCAL? before kicking the next slow frame query.
-        if (m_client) {
-            m_client->dropPumpWork();
-            submitPoll(DeviceState::kTeleBase + DeviceState::YSrat, SPoll, false);
-            submitPoll(DeviceState::kTeleBase + DeviceState::YMdep, SPoll, false);
-        }
-        resyncSetup();
-        return;
+    // Drop stale pump queries queued during resync (e.g. from onWatchdog) and re-read
+    // sample rate, memory depth and TIM:SCAL? before kicking the next slow frame query.
+    if (m_client) {
+        m_client->dropPumpWork();
+        submitPoll(DeviceState::kTeleBase + DeviceState::YSrat, SPoll, false);
+        submitPoll(DeviceState::kTeleBase + DeviceState::YMdep, SPoll, false);
     }
-    restartAfterBarrier();
+    resyncSetup();
 }
 
 void FramePump::onWatchdog()

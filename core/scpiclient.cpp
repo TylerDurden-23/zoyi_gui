@@ -169,7 +169,7 @@ ScpiClient::ScpiClient(QObject *parent)
             return;
         // Gone from the port list, silent past the longest firmware wait, or 5 probes
         // answered without the marker. Silent probes don't count: FRAM?/ENV? in RUN hold the
-        // reply (and the probes behind it) for up to 201 s.
+        // reply (and the probes behind it) for up to 251 s.
         const bool answered = m_lastRx.elapsed() < m_resyncTimer.interval();
         if (writesFailing()) {
             linkLost(tr("writes keep failing"));
@@ -225,7 +225,7 @@ int ScpiClient::silentLimitMs() const
         return kSilentMs;
     // WebSocket sends keepalive PING frames every 5 s of silence; ESP32-C3 answers PONG
     // independently of any held STM32 WAV:FRAM?/WAV:VIEW?/WAV:ENV?, so 15 s of silence always
-    // means the Wi-Fi link is gone. Raw TCP has no PING, so keep the 210 s limit while a slow
+    // means the Wi-Fi link is gone. Raw TCP has no PING, so keep the 260 s limit while a slow
     // waveform query may legitimately be waiting for a trigger.
     if (m_transport == Transport::WebSocket)
         return kWirelessSilentMs;
@@ -234,7 +234,7 @@ int ScpiClient::silentLimitMs() const
 
 int ScpiClient::taskTimeoutMs(const Task &t) const
 {
-    if (isWireless() && isSlowQueryCmd(t.cmd))
+    if (isSlowQueryCmd(t.cmd))
         return m_timeoutMs + m_recordWaitMs;
     return m_timeoutMs;
 }
@@ -933,6 +933,9 @@ void ScpiClient::pump()
     while (m_queue.empty() && !m_pumpQ.empty()) {
         if (!m_inflight.empty()
             && (m_inflight.front().fromUi || int(m_inflight.size()) >= m_depth))
+            return;
+        // Replies come in order anyway; firmware up to 0.23.10 drops input held back over 3 s.
+        if (m_recordWaitMs > 4500 && hasSlowQueryInFlight())
             return;
         Task t = std::move(m_pumpQ.front());
         m_pumpQ.pop_front();

@@ -218,6 +218,7 @@ private:
     bool wireless() const;
     bool measDue() const;
     void updateRecordWait();
+    int recordWaitMs() const;
     static double ladderStep(double cur, int dir); // 1-2-5, 10 ns .. 20 s
 
     ScpiClient *m_client = nullptr;

@@ -90,7 +90,7 @@ public slots:
     void setPipelineDepth(int depth) { m_depth = qMax(1, depth); }
     int pipelineDepth() const { return m_depth; }
     // Extra wait time for slow waveform queries (WAV:FRAM?/VIEW?/ENV?) in RUN at slow timebases.
-    void setRecordWaitMs(int ms) { m_recordWaitMs = qBound(0, ms, 205000); }
+    void setRecordWaitMs(int ms) { m_recordWaitMs = qBound(0, ms, 255000); }
 
 private slots:
     void onReadyRead();
@@ -191,7 +191,7 @@ private:
     unsigned m_openGen = 0;     // links opened: a delayed close targets its own
     QElapsedTimer m_writeFailClock; // since the first of m_writeFails
     int m_writeFails = 0;           // write failures since bytes last moved
-    static constexpr int kSilentMs = 210000; // past FRAM?/ENV?'s longest wait (1 s + 201 s record)
+    static constexpr int kSilentMs = 260000; // past FRAM?/ENV?'s longest wait (251 s on 0.23.10+fork, 201 s before)
     static constexpr int kWirelessSilentMs = 15000; // silent Wi-Fi drop detection
     static constexpr int kWsPingMs = 5000;          // WebSocket keepalive PING interval when idle
     bool m_losing = false; // linkLost running (close can raise errors)
@@ -206,7 +206,7 @@ private:
     qint64 m_wireDone = 0;   // bytes the port reported written
     int m_depth = 8;         // max outstanding pump-lane replies
     int m_timeoutMs = 1500;
-    int m_recordWaitMs = 0;  // added to m_timeoutMs for slow waveform queries over wireless
+    int m_recordWaitMs = 0;  // added to m_timeoutMs for slow waveform queries in RUN
     int m_errDrain = 0;
     bool m_autoErrCheck = true;
 };
