@@ -2372,6 +2372,17 @@ void FramePump::onResynced()
         return;
     emit info(QStringLiteral(". pump restart after resync"));
     ++m_gen; // the dropped requests never answer
+    if (wireless()) {
+        // Drop stale pump queries queued during resync (e.g. from onWatchdog) and re-read
+        // sample rate, memory depth and TIM:SCAL? before kicking the next slow frame query.
+        if (m_client) {
+            m_client->dropPumpWork();
+            submitPoll(DeviceState::kTeleBase + DeviceState::YSrat, SPoll, false);
+            submitPoll(DeviceState::kTeleBase + DeviceState::YMdep, SPoll, false);
+        }
+        resyncSetup();
+        return;
+    }
     restartAfterBarrier();
 }
 
