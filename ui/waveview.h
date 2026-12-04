@@ -92,6 +92,7 @@ public:
     void setCursorMode(int mode);
     void setCursorChannel(int ch);
     void channelsRelabeled() { m_liveDirty = true; update(); } // theme::setChannelsSwapped
+    void resetPan() { m_runShift = 0.0; m_devLock = false; m_liveDirty = true; } // keep in sync with FramePump::start()
     int cursorMode() const { return m_curMode; }
 
 signals:

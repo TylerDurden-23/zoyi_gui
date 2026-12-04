@@ -1164,6 +1164,7 @@ void MainWindow::onClosed()
     m_horiz->setOnline(false);
     m_meas->setOnline(false);
     applySwap(false);
+    m_view->resetPan();
     m_view->setTrigger(1, 0.0, false);
     m_statLed->setText(QStringLiteral("<span style=\"color:#64748b\">&#9679;</span>"));
     m_statTrig->setText(tr("offline"));
@@ -1455,6 +1456,7 @@ void MainWindow::setMeterMode(const QString &mode)
     if (m_menus)
         m_menus->refresh(); // rows come and go with the mode
     if (scope) {
+        m_view->resetPan(); // FramePump::start() resets m_viewShift to 0
         emit wantPumpStart();
     } else {
         emit wantPumpStop(); // the link may have stayed up: no scope traffic in DMM/GEN
