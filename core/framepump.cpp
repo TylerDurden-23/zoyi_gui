@@ -60,6 +60,7 @@ FramePump::FramePump(QObject *parent)
     connect(&m_setupRetry, &QTimer::timeout, this, [this] {
         if (!m_active || !m_client)
             return;
+        ++m_gen; // drop any earlier SDisp/SBase burst so it cannot collide with this retry
         m_dispGot = 0;
         m_setupMask = 0;
         m_client->submit(QStringLiteral("CHAN1:DISP?"), cookie(SDisp, 1), true, false,
@@ -219,6 +220,7 @@ void FramePump::start()
         m_client->submit(QStringLiteral("CHAN2:DISP?"), cookie(SDisp, 2), true, false,
                          false);
     }
+    m_setupRetry.setInterval(wireless() ? 5000 : 2000);
     m_setupRetry.start(); // Recover if startup resync drops CHAN*:DISP?
 }
 
@@ -253,6 +255,7 @@ void FramePump::sendSetup(bool quiet)
         return;
     }
     m_setupRetry.stop();
+    m_watchdog.start(watchdogMs());
     // Horizontal truth for the screen window, then the WAV context. POIN 0
     // first so the barrier PRE reports the raw record (count + base
     // interval); the screen STAR/STOP follow once those are known.
@@ -338,6 +341,8 @@ void FramePump::sendWindow(const QString &leadSet, bool ahead, bool checkRec)
                          true, key, ahead);
     m_client->submit(QStringLiteral("WAV:STAR?"), cookie(SWin, 0), true, false, true,
                      key, ahead);
+    if (!m_idle)
+        m_watchdog.start(watchdogMs());
     emit info(QStringLiteral(". window STAR %1 STOP %2 of %3 (%4 s/div, trig %5%)")
                   .arg(m_winStart)
                   .arg(m_winStart + m_winCount - 1)
