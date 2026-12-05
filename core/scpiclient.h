@@ -8,12 +8,7 @@
 #include <QTimer>
 #include <deque>
 #ifdef ZOYI_HAS_BLUETOOTH
-#include <QBluetoothDeviceDiscoveryAgent>
-#include <QBluetoothDeviceInfo>
-#include <QLowEnergyCharacteristic>
-#include <QLowEnergyController>
-#include <QLowEnergyDescriptor>
-#include <QLowEnergyService>
+#include "bletransport.h"
 #endif
 
 // UI-free SCPI client for the ZT703S/ZT706S over USB CDC serial or the
@@ -119,18 +114,11 @@ private slots:
     void checkAlive(); // 2 s: an open link silent for 20 s is closed
     void onError(QSerialPort::SerialPortError error);
 #ifdef ZOYI_HAS_BLUETOOTH
-    void onBleDeviceDiscovered(const QBluetoothDeviceInfo &info);
-    void onBleScanFinished();
-    void onBleScanError(QBluetoothDeviceDiscoveryAgent::Error error);
-    void onBleConnected();
+    void onBleConnected(int chunkSize);
     void onBleDisconnected();
-    void onBleCtrlError(QLowEnergyController::Error error);
-    void onBleServicesDiscovered();
-    void onBleServiceStateChanged(QLowEnergyService::ServiceState state);
-    void onBleCharChanged(const QLowEnergyCharacteristic &ch, const QByteArray &val);
-    void onBleCharWritten(const QLowEnergyCharacteristic &ch, const QByteArray &val);
-    void onBleDescWritten(const QLowEnergyDescriptor &desc, const QByteArray &val);
-    void onBleSvcError(QLowEnergyService::ServiceError error);
+    void onBleDataReceived(const QByteArray &data);
+    void onBleChunkWritten(int bytes);
+    void onBleError(const QString &msg);
 #endif
 
 private:
@@ -189,7 +177,6 @@ private:
     static bool parseNetworkTarget(const QString &target, Transport &transport,
                                    QString &host, quint16 &port, QString &path);
 #ifdef ZOYI_HAS_BLUETOOTH
-    void connectBleDevice(const QBluetoothDeviceInfo &info);
     void drainBleTx();
     void failBleConnect(const QString &msg);
 #endif
@@ -206,14 +193,8 @@ private:
     bool m_resyncSlow = false; // resync started from a slow query (WAV:FRAM?/WAV:VIEW?/WAV:ENV?)
     QElapsedTimer m_wsPingClock; // rate-limit WebSocket keepalive PING frames
 #ifdef ZOYI_HAS_BLUETOOTH
-    QString m_bleTargetId;
-    QString m_bleTargetName;
     QString m_bleLastErr;
-    QBluetoothDeviceDiscoveryAgent *m_bleScan = nullptr;
-    QLowEnergyController *m_bleCtrl = nullptr;
-    QLowEnergyService *m_bleSvc = nullptr;
-    QLowEnergyCharacteristic m_bleRxChar;
-    QLowEnergyCharacteristic m_bleTxChar;
+    BleUartLink *m_ble = nullptr;
     QByteArray m_bleTxBuf;
     int m_bleChunkSize = 20;
     bool m_bleReady = false;

@@ -5,10 +5,6 @@
 #include <QSerialPortInfo>
 #include <QUrl>
 #include <QUrlQuery>
-#ifdef ZOYI_HAS_BLUETOOTH
-#include <QBluetoothAddress>
-#include <QBluetoothUuid>
-#endif
 
 namespace {
 
@@ -18,42 +14,7 @@ constexpr int kWsMaxClientFrame = 1024; // ESP32-C3 ScpiWebSocket input buffer
 constexpr int kConnectTimeoutMs = 5000;
 #ifdef ZOYI_HAS_BLUETOOTH
 constexpr int kBleConnectTimeoutMs = 25000; // scan + connect + OS BLE PIN pairing + GATT discovery
-constexpr int kBleScanTimeoutMs = 10000;
 constexpr int kBleDefaultChunk = 20;
-constexpr int kBleMaxChunk = 244; // ESP32-C3 NimBLE max chunk
-
-QBluetoothUuid nusServiceUuid()
-{
-    return QBluetoothUuid(QStringLiteral("{6e400001-b5a3-f393-e0a9-e50e24dcca9e}"));
-}
-
-QBluetoothUuid nusRxCharUuid()
-{
-    return QBluetoothUuid(QStringLiteral("{6e400002-b5a3-f393-e0a9-e50e24dcca9e}"));
-}
-
-QBluetoothUuid nusTxCharUuid()
-{
-    return QBluetoothUuid(QStringLiteral("{6e400003-b5a3-f393-e0a9-e50e24dcca9e}"));
-}
-
-QString bleServiceErrorText(QLowEnergyService::ServiceError err)
-{
-    switch (err) {
-    case QLowEnergyService::OperationError:
-        return QStringLiteral("GATT operation error");
-    case QLowEnergyService::CharacteristicWriteError:
-        return QStringLiteral("BLE characteristic write failed (check pairing/PIN)");
-    case QLowEnergyService::DescriptorWriteError:
-        return QStringLiteral("BLE notification subscribe failed (check pairing/PIN)");
-    case QLowEnergyService::CharacteristicReadError:
-        return QStringLiteral("BLE characteristic read failed");
-    case QLowEnergyService::DescriptorReadError:
-        return QStringLiteral("BLE descriptor read failed");
-    default:
-        return QStringLiteral("BLE service error (%1)").arg(int(err));
-    }
-}
 #endif
 
 bool isSlowQueryCmd(const QString &cmd)
@@ -297,7 +258,7 @@ bool ScpiClient::isTransportOpen() const
         return m_port.isOpen();
     if (m_transport == Transport::Ble) {
 #ifdef ZOYI_HAS_BLUETOOTH
-        return m_bleReady && m_bleCtrl && m_bleCtrl->state() != QLowEnergyController::UnconnectedState;
+        return m_bleReady && m_ble && m_ble->isOpen();
 #else
         return false;
 #endif
@@ -350,9 +311,7 @@ QString ScpiClient::transportError() const
         return m_port.errorString();
     if (m_transport == Transport::Ble) {
 #ifdef ZOYI_HAS_BLUETOOTH
-        if (!m_bleLastErr.isEmpty())
-            return m_bleLastErr;
-        return m_bleCtrl ? m_bleCtrl->errorString() : QStringLiteral("BLE disconnected");
+        return m_bleLastErr.isEmpty() ? QStringLiteral("BLE disconnected") : m_bleLastErr;
 #else
         return QStringLiteral("Bluetooth LE not supported");
 #endif
@@ -397,25 +356,11 @@ void ScpiClient::closeTransport()
     m_bleWriteBusy = false;
     m_bleTxBuf.clear();
     m_bleChunkSize = kBleDefaultChunk;
-    m_bleRxChar = QLowEnergyCharacteristic();
-    m_bleTxChar = QLowEnergyCharacteristic();
-    if (m_bleScan) {
-        m_bleScan->disconnect(this);
-        m_bleScan->stop();
-        m_bleScan->deleteLater();
-        m_bleScan = nullptr;
-    }
-    if (m_bleSvc) {
-        m_bleSvc->disconnect(this);
-        m_bleSvc->deleteLater();
-        m_bleSvc = nullptr;
-    }
-    if (m_bleCtrl) {
-        m_bleCtrl->disconnect(this);
-        if (m_bleCtrl->state() != QLowEnergyController::UnconnectedState)
-            m_bleCtrl->disconnectFromDevice();
-        m_bleCtrl->deleteLater();
-        m_bleCtrl = nullptr;
+    if (m_ble) {
+        m_ble->disconnect(this);
+        m_ble->disconnectLink();
+        m_ble->deleteLater();
+        m_ble = nullptr;
     }
 #endif
 }
@@ -456,7 +401,7 @@ qint64 ScpiClient::writeWire(const QByteArray &bytes)
         return m_port.write(bytes);
     if (m_transport == Transport::Ble) {
 #ifdef ZOYI_HAS_BLUETOOTH
-        if (!m_bleReady || !m_bleSvc || !m_bleRxChar.isValid()) {
+        if (!m_bleReady || !m_ble || !m_ble->isOpen()) {
             m_bleLastErr = QStringLiteral("BLE link not ready");
             return -1;
         }
@@ -516,8 +461,6 @@ void ScpiClient::openPort(const QString &name)
     if (parseBleTarget(target, bleId, bleName)) {
 #ifdef ZOYI_HAS_BLUETOOTH
         m_transport = Transport::Ble;
-        m_bleTargetId = bleId;
-        m_bleTargetName = bleName;
         m_bleLastErr.clear();
         m_bleReady = false;
         m_bleWriteBusy = false;
@@ -526,21 +469,17 @@ void ScpiClient::openPort(const QString &name)
         m_timeoutMs = 5000;
         m_depth = 1; // BLE GATT writes are serialized; keep 1 request in flight
         m_netConnecting = true;
-        emit traffic(QStringLiteral(". scanning BLE for %1").arg(bleName.isEmpty() ? bleId : bleName));
         m_connectTimer.start(kBleConnectTimeoutMs);
-        m_bleScan = new QBluetoothDeviceDiscoveryAgent(this);
-        m_bleScan->setLowEnergyDiscoveryTimeout(kBleScanTimeoutMs);
-        connect(m_bleScan, &QBluetoothDeviceDiscoveryAgent::deviceDiscovered,
-                this, &ScpiClient::onBleDeviceDiscovered);
-        connect(m_bleScan, &QBluetoothDeviceDiscoveryAgent::deviceUpdated,
-                this, [this](const QBluetoothDeviceInfo &info, QBluetoothDeviceInfo::Fields) {
-                    onBleDeviceDiscovered(info);
-                });
-        connect(m_bleScan, &QBluetoothDeviceDiscoveryAgent::finished,
-                this, &ScpiClient::onBleScanFinished);
-        connect(m_bleScan, &QBluetoothDeviceDiscoveryAgent::errorOccurred,
-                this, &ScpiClient::onBleScanError);
-        m_bleScan->start(QBluetoothDeviceDiscoveryAgent::LowEnergyMethod);
+        m_ble = new BleUartLink(this);
+        connect(m_ble, &BleUartLink::status, this, [this](const QString &msg) {
+            emit traffic(QStringLiteral(". ") + msg);
+        });
+        connect(m_ble, &BleUartLink::connected, this, &ScpiClient::onBleConnected);
+        connect(m_ble, &BleUartLink::disconnected, this, &ScpiClient::onBleDisconnected);
+        connect(m_ble, &BleUartLink::dataReceived, this, &ScpiClient::onBleDataReceived);
+        connect(m_ble, &BleUartLink::chunkWritten, this, &ScpiClient::onBleChunkWritten);
+        connect(m_ble, &BleUartLink::errorOccurred, this, &ScpiClient::onBleError);
+        m_ble->connectTo(bleId, bleName);
 #else
         emit traffic(QStringLiteral("! Bluetooth LE is not supported in this build"));
         emit failed(tr("Bluetooth LE is not supported in this build"));
@@ -846,120 +785,9 @@ void ScpiClient::failBleConnect(const QString &msg)
     emit failed(msg);
 }
 
-void ScpiClient::onBleDeviceDiscovered(const QBluetoothDeviceInfo &info)
-{
-    if (m_transport != Transport::Ble || !m_netConnecting || m_bleCtrl)
-        return;
-    if (!(info.coreConfigurations() & QBluetoothDeviceInfo::LowEnergyCoreConfiguration))
-        return;
-    const QString addr = info.address().isNull() ? QString() : info.address().toString();
-    const QString uuid = info.deviceUuid().isNull()
-                             ? QString()
-                             : info.deviceUuid().toString(QUuid::WithoutBraces);
-    const QString name = info.name().trimmed();
-    const bool match = (!addr.isEmpty() && addr.compare(m_bleTargetId, Qt::CaseInsensitive) == 0)
-                       || (!uuid.isEmpty() && uuid.compare(m_bleTargetId, Qt::CaseInsensitive) == 0)
-                       || (!name.isEmpty() && name.compare(m_bleTargetId, Qt::CaseInsensitive) == 0);
-    if (!match)
-        return;
-    if (m_bleScan) {
-        m_bleScan->disconnect(this);
-        m_bleScan->stop();
-        m_bleScan->deleteLater();
-        m_bleScan = nullptr;
-    }
-    connectBleDevice(info);
-}
-
-void ScpiClient::onBleScanFinished()
-{
-    if (m_transport != Transport::Ble || !m_netConnecting || m_bleCtrl)
-        return;
-    const QString label = m_bleTargetName.isEmpty() ? m_bleTargetId : m_bleTargetName;
-    failBleConnect(tr("BLE device %1 not found (is Bluetooth LE enabled on the meter?)").arg(label));
-}
-
-void ScpiClient::onBleScanError(QBluetoothDeviceDiscoveryAgent::Error error)
-{
-    if (error == QBluetoothDeviceDiscoveryAgent::NoError || m_transport != Transport::Ble || !m_netConnecting)
-        return;
-    const QString err = m_bleScan ? m_bleScan->errorString() : tr("BLE scan error");
-    failBleConnect(tr("BLE scan failed: %1").arg(err));
-}
-
-void ScpiClient::connectBleDevice(const QBluetoothDeviceInfo &info)
-{
-    emit traffic(QStringLiteral(". connecting BLE %1").arg(info.name().isEmpty() ? m_bleTargetId : info.name()));
-    m_bleCtrl = QLowEnergyController::createCentral(info, this);
-    if (!m_bleCtrl) {
-        failBleConnect(tr("cannot create BLE controller"));
-        return;
-    }
-    connect(m_bleCtrl, &QLowEnergyController::connected, this, &ScpiClient::onBleConnected);
-    connect(m_bleCtrl, &QLowEnergyController::disconnected, this, &ScpiClient::onBleDisconnected);
-    connect(m_bleCtrl, &QLowEnergyController::errorOccurred, this, &ScpiClient::onBleCtrlError);
-    connect(m_bleCtrl, &QLowEnergyController::discoveryFinished, this, &ScpiClient::onBleServicesDiscovered);
-    m_bleCtrl->connectToDevice();
-}
-
-void ScpiClient::onBleConnected()
-{
-    if (m_transport != Transport::Ble || !m_bleCtrl)
-        return;
-    emit traffic(QStringLiteral(". BLE connected, discovering Nordic UART service"));
-    m_bleCtrl->discoverServices();
-}
-
-void ScpiClient::onBleServicesDiscovered()
-{
-    if (m_transport != Transport::Ble || !m_bleCtrl || !m_netConnecting)
-        return;
-    const QBluetoothUuid nus = nusServiceUuid();
-    if (!m_bleCtrl->services().contains(nus)) {
-        failBleConnect(tr("Nordic UART Service not found on BLE device"));
-        return;
-    }
-    m_bleSvc = m_bleCtrl->createServiceObject(nus, this);
-    if (!m_bleSvc) {
-        failBleConnect(tr("cannot open Nordic UART Service"));
-        return;
-    }
-    connect(m_bleSvc, &QLowEnergyService::stateChanged, this, &ScpiClient::onBleServiceStateChanged);
-    connect(m_bleSvc, &QLowEnergyService::characteristicChanged, this, &ScpiClient::onBleCharChanged);
-    connect(m_bleSvc, &QLowEnergyService::characteristicWritten, this, &ScpiClient::onBleCharWritten);
-    connect(m_bleSvc, &QLowEnergyService::descriptorWritten, this, &ScpiClient::onBleDescWritten);
-    connect(m_bleSvc, &QLowEnergyService::errorOccurred, this, &ScpiClient::onBleSvcError);
-    m_bleSvc->discoverDetails();
-}
-
-void ScpiClient::onBleServiceStateChanged(QLowEnergyService::ServiceState state)
-{
-    if (m_transport != Transport::Ble || !m_bleSvc || !m_netConnecting)
-        return;
-    if (state != QLowEnergyService::RemoteServiceDiscovered)
-        return;
-    m_bleRxChar = m_bleSvc->characteristic(nusRxCharUuid());
-    m_bleTxChar = m_bleSvc->characteristic(nusTxCharUuid());
-    if (!m_bleRxChar.isValid() || !m_bleTxChar.isValid()) {
-        failBleConnect(tr("Nordic UART RX/TX characteristics not found"));
-        return;
-    }
-    const QLowEnergyDescriptor cccd =
-        m_bleTxChar.descriptor(QBluetoothUuid::DescriptorType::ClientCharacteristicConfiguration);
-    if (!cccd.isValid()) {
-        failBleConnect(tr("BLE notification descriptor (CCCD) not found"));
-        return;
-    }
-    m_bleSvc->writeDescriptor(cccd, QByteArray::fromHex("0100"));
-}
-
-void ScpiClient::onBleDescWritten(const QLowEnergyDescriptor &desc, const QByteArray &val)
+void ScpiClient::onBleConnected(int chunkSize)
 {
     if (m_transport != Transport::Ble || !m_netConnecting)
-        return;
-    if (desc.type() != QBluetoothUuid::DescriptorType::ClientCharacteristicConfiguration)
-        return;
-    if (val != QByteArray::fromHex("0100"))
         return;
     m_bleReady = true;
     m_netConnecting = false;
@@ -967,14 +795,7 @@ void ScpiClient::onBleDescWritten(const QLowEnergyDescriptor &desc, const QByteA
     m_lastRx.start();
     m_wireQueued = 0;
     m_wireDone = 0;
-    m_bleChunkSize = kBleDefaultChunk;
-#if QT_VERSION >= QT_VERSION_CHECK(6, 2, 0)
-    if (m_bleCtrl) {
-        const int mtu = m_bleCtrl->mtu();
-        if (mtu > 23)
-            m_bleChunkSize = qBound(kBleDefaultChunk, mtu - 3, kBleMaxChunk);
-    }
-#endif
+    m_bleChunkSize = qMax(kBleDefaultChunk, chunkSize);
     emit traffic(QStringLiteral(". link up %1 (BLE, %2 B/chunk)").arg(m_target).arg(m_bleChunkSize));
     emit opened(m_target);
     pump();
@@ -982,33 +803,31 @@ void ScpiClient::onBleDescWritten(const QLowEnergyDescriptor &desc, const QByteA
 
 void ScpiClient::drainBleTx()
 {
-    if (m_bleWriteBusy || m_bleTxBuf.isEmpty() || !m_bleReady || !m_bleSvc || !m_bleRxChar.isValid())
+    if (m_bleWriteBusy || m_bleTxBuf.isEmpty() || !m_bleReady || !m_ble || !m_ble->isOpen())
         return;
     const QByteArray chunk = m_bleTxBuf.left(m_bleChunkSize);
     m_bleTxBuf.remove(0, chunk.size());
     m_bleWriteBusy = true;
-    m_bleSvc->writeCharacteristic(m_bleRxChar, chunk, QLowEnergyService::WriteWithResponse);
+    m_ble->writeChunk(chunk);
 }
 
-void ScpiClient::onBleCharWritten(const QLowEnergyCharacteristic &ch, const QByteArray &val)
+void ScpiClient::onBleChunkWritten(int bytes)
 {
-    if (m_transport != Transport::Ble || ch.uuid() != nusRxCharUuid())
+    if (m_transport != Transport::Ble)
         return;
     m_bleWriteBusy = false;
-    onBytesWritten(val.size());
+    onBytesWritten(bytes);
     drainBleTx();
 }
 
-void ScpiClient::onBleCharChanged(const QLowEnergyCharacteristic &ch, const QByteArray &val)
+void ScpiClient::onBleDataReceived(const QByteArray &data)
 {
-    if (m_transport != Transport::Ble || !m_bleReady || ch.uuid() != nusTxCharUuid())
+    if (m_transport != Transport::Ble || !m_bleReady || data.isEmpty())
         return;
-    if (!val.isEmpty()) {
-        m_lastRx.start();
-        alive();
-        m_rx += val;
-        processRx(true);
-    }
+    m_lastRx.start();
+    alive();
+    m_rx += data;
+    processRx(true);
 }
 
 void ScpiClient::onBleDisconnected()
@@ -1022,38 +841,17 @@ void ScpiClient::onBleDisconnected()
     linkLost(tr("BLE connection closed by meter"));
 }
 
-void ScpiClient::onBleCtrlError(QLowEnergyController::Error error)
+void ScpiClient::onBleError(const QString &msg)
 {
-    if (error == QLowEnergyController::NoError || m_losing || m_transport != Transport::Ble)
+    if (m_losing || m_transport != Transport::Ble)
         return;
-    const QString err = m_bleCtrl ? m_bleCtrl->errorString() : tr("BLE controller error");
-    m_bleLastErr = err;
+    m_bleLastErr = msg;
     if (m_netConnecting) {
-        failBleConnect(tr("BLE connect failed: %1").arg(err));
+        failBleConnect(msg);
         return;
     }
     if (isTransportOpen())
-        linkLost(err);
-}
-
-void ScpiClient::onBleSvcError(QLowEnergyService::ServiceError error)
-{
-    if (error == QLowEnergyService::NoError || m_losing || m_transport != Transport::Ble)
-        return;
-    const QString err = bleServiceErrorText(error);
-    m_bleLastErr = err;
-    if (m_netConnecting) {
-        failBleConnect(err);
-        return;
-    }
-    if (error == QLowEnergyService::CharacteristicWriteError) {
-        m_bleWriteBusy = false;
-        emit traffic(QStringLiteral("! %1").arg(err));
-        writeFailed();
-        return;
-    }
-    if (isTransportOpen())
-        linkLost(err);
+        linkLost(msg);
 }
 #endif
 
@@ -1149,7 +947,7 @@ bool ScpiClient::portListed() const
 {
     if (m_transport == Transport::Ble) {
 #ifdef ZOYI_HAS_BLUETOOTH
-        return m_bleReady && m_bleCtrl && m_bleCtrl->state() != QLowEnergyController::UnconnectedState;
+        return m_bleReady && m_ble && m_ble->isOpen();
 #else
         return false;
 #endif

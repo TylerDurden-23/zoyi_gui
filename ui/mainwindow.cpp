@@ -55,10 +55,7 @@
 #include <QUrl>
 #include <QVBoxLayout>
 #ifdef ZOYI_HAS_BLUETOOTH
-#include <QBluetoothAddress>
-#include <QBluetoothDeviceDiscoveryAgent>
-#include <QBluetoothDeviceInfo>
-#include <QBluetoothUuid>
+#include "core/bletransport.h"
 #endif
 
 #include <cmath>
@@ -995,33 +992,27 @@ void MainWindow::showWirelessDialog()
     bleLay->addWidget(bleList);
     lay->addWidget(blePage);
 
-    auto *bleScan = new QBluetoothDeviceDiscoveryAgent(&dlg);
-    bleScan->setLowEnergyDiscoveryTimeout(10000);
-    const QBluetoothUuid nusUuid(QStringLiteral("{6e400001-b5a3-f393-e0a9-e50e24dcca9e}"));
-    QList<QBluetoothDeviceInfo> discovered;
+    auto *bleScan = new BleScanner(&dlg);
+    QList<BleDevice> discovered;
 
-    auto rebuildBleList = [this, bleList, allBleBox, &discovered, nusUuid]() {
+    auto rebuildBleList = [this, bleList, allBleBox, &discovered]() {
         const QString prev = bleList->currentItem()
                                  ? bleList->currentItem()->data(Qt::UserRole).toString()
                                  : QString();
         bleList->clear();
         QStringList seenIds;
-        for (const QBluetoothDeviceInfo &info : discovered) {
-            const bool isOpenOsc = info.serviceUuids().contains(nusUuid)
-                                   || info.name().contains(QLatin1String("OpenOSC"), Qt::CaseInsensitive);
+        for (const BleDevice &info : discovered) {
+            const bool isOpenOsc = info.hasNus
+                                   || info.name.contains(QLatin1String("OpenOSC"), Qt::CaseInsensitive);
             if (!allBleBox->isChecked() && !isOpenOsc)
                 continue;
-            const QString id = !info.address().isNull()
-                                   ? info.address().toString()
-                                   : info.deviceUuid().toString(QUuid::WithoutBraces);
-            if (id.isEmpty())
+            if (info.id.isEmpty())
                 continue;
-            seenIds << id.toLower();
-            const QString name = info.name().trimmed();
-            const QString target = ScpiClient::makeBleTarget(id, name);
-            QString label = name.isEmpty() ? id : QStringLiteral("%1  (%2)").arg(name, id);
-            if (info.rssi() < 0)
-                label += QStringLiteral("  [%1 dBm]").arg(info.rssi());
+            seenIds << info.id.toLower();
+            const QString target = ScpiClient::makeBleTarget(info.id, info.name);
+            QString label = info.name.isEmpty() ? info.id : QStringLiteral("%1  (%2)").arg(info.name, info.id);
+            if (info.rssi < 0)
+                label += QStringLiteral("  [%1 dBm]").arg(info.rssi);
             auto *item = new QListWidgetItem(label, bleList);
             item->setData(Qt::UserRole, target);
             if (target == prev)
@@ -1050,7 +1041,7 @@ void MainWindow::showWirelessDialog()
         rebuildBleList();
         scanBtn->setEnabled(false);
         bleStatus->setText(tr("Scanning..."));
-        bleScan->start(QBluetoothDeviceDiscoveryAgent::LowEnergyMethod);
+        bleScan->start(10000);
     };
 
     connect(scanBtn, &QPushButton::clicked, &dlg, startBleScan);
@@ -1058,45 +1049,37 @@ void MainWindow::showWirelessDialog()
     connect(bleList, &QListWidget::itemDoubleClicked, &dlg, [&dlg](QListWidgetItem *) {
         dlg.accept();
     });
-    auto upsertBleDevice = [&discovered, rebuildBleList](const QBluetoothDeviceInfo &info) {
-        if (!(info.coreConfigurations() & QBluetoothDeviceInfo::LowEnergyCoreConfiguration))
-            return;
-        const QString id = !info.address().isNull()
-                               ? info.address().toString()
-                               : info.deviceUuid().toString(QUuid::WithoutBraces);
-        if (id.isEmpty())
-            return;
-        for (int i = 0; i < discovered.size(); ++i) {
-            const QString eid = !discovered.at(i).address().isNull()
-                                    ? discovered.at(i).address().toString()
-                                    : discovered.at(i).deviceUuid().toString(QUuid::WithoutBraces);
-            if (eid.compare(id, Qt::CaseInsensitive) == 0) {
-                discovered[i] = info;
+    connect(bleScan, &BleScanner::deviceFound, &dlg,
+            [&discovered, rebuildBleList](const BleDevice &info) {
+                if (info.id.isEmpty())
+                    return;
+                for (int i = 0; i < discovered.size(); ++i) {
+                    if (discovered.at(i).id.compare(info.id, Qt::CaseInsensitive) == 0) {
+                        // Merge: advertisement packet carries NUS UUID, scan response carries name.
+                        if (!info.name.isEmpty())
+                            discovered[i].name = info.name;
+                        if (info.hasNus)
+                            discovered[i].hasNus = true;
+                        if (info.rssi < 0)
+                            discovered[i].rssi = info.rssi;
+                        rebuildBleList();
+                        return;
+                    }
+                }
+                discovered.append(info);
                 rebuildBleList();
-                return;
-            }
-        }
-        discovered.append(info);
-        rebuildBleList();
-    };
-    connect(bleScan, &QBluetoothDeviceDiscoveryAgent::deviceDiscovered, &dlg, upsertBleDevice);
-    connect(bleScan, &QBluetoothDeviceDiscoveryAgent::deviceUpdated, &dlg,
-            [upsertBleDevice](const QBluetoothDeviceInfo &info, QBluetoothDeviceInfo::Fields) {
-                upsertBleDevice(info);
             });
-    connect(bleScan, &QBluetoothDeviceDiscoveryAgent::finished, &dlg,
+    connect(bleScan, &BleScanner::finished, &dlg,
             [scanBtn, bleStatus, bleList]() {
                 scanBtn->setEnabled(true);
                 bleStatus->setText(bleList->count() > 0
                                        ? tr("%1 device(s) listed").arg(bleList->count())
                                        : tr("No OpenOSC BLE device found"));
             });
-    connect(bleScan, &QBluetoothDeviceDiscoveryAgent::errorOccurred, &dlg,
-            [scanBtn, bleStatus, bleScan](QBluetoothDeviceDiscoveryAgent::Error err) {
-                if (err == QBluetoothDeviceDiscoveryAgent::NoError)
-                    return;
+    connect(bleScan, &BleScanner::errorOccurred, &dlg,
+            [scanBtn, bleStatus](const QString &err) {
                 scanBtn->setEnabled(true);
-                bleStatus->setText(bleScan->errorString());
+                bleStatus->setText(err);
             });
 #endif
 
