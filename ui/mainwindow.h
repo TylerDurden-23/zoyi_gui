@@ -33,6 +33,7 @@ public:
 
 signals:
     void wantOpen(const QString &port);
+    void wantBlePin(const QString &pin);
     void wantClose();
     void wantLeave(const QString &cmd); // ScpiClient::leaveThenClose
     void wantModeSwitch(const QString &cmd); // ScpiClient::commandThenClose
@@ -176,7 +177,8 @@ private:
     QString m_idn; // *IDN? of this link
     QString m_autoTried; // autoConnect opened it once and it is still listed: not again
     QString m_cliPort; // named on the command line: listed and opened even if not a ZOYI port
-    QStringList m_wirelessTargets; // saved recent wireless targets (ws:// / tcp://)
+    QString m_cliBlePin; // optional one-shot ?pin= from CLI ble:// target (never saved)
+    QStringList m_wirelessTargets; // saved recent wireless targets (ws:// / tcp:// / ble://)
     QElapsedTimer m_netReClock; // rate-limit wireless auto-reconnect retries
     McpServer *m_mcp = nullptr;
     class QAction *m_mcpAct = nullptr;

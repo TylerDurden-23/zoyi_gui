@@ -130,6 +130,53 @@ struct IBluetoothLEDeviceStaticsAbi : IInspectableAbi {
 
 struct IGattDeviceServicesResultAbi;
 
+struct IBluetoothLEDevice2Abi : IInspectableAbi {
+    virtual HRESULT STDMETHODCALLTYPE get_DeviceInformation(IInspectableAbi **value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_Appearance(void **) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_BluetoothAddressType(int32_t *) = 0;
+};
+
+struct IDeviceInformation2Abi : IInspectableAbi {
+    virtual HRESULT STDMETHODCALLTYPE get_Kind(int32_t *) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_Pairing(IInspectableAbi **value) = 0;
+};
+
+struct IDevicePairingResultAbi : IInspectableAbi {
+    virtual HRESULT STDMETHODCALLTYPE get_Status(int32_t *value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_ProtectionLevelUsed(int32_t *) = 0;
+};
+
+struct IDeviceInformationPairingAbi : IInspectableAbi {
+    virtual HRESULT STDMETHODCALLTYPE get_IsPaired(bool *value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_CanPair(bool *value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE PairAsync(IAsyncOperationAbi<IDevicePairingResultAbi *> **op) = 0;
+    virtual HRESULT STDMETHODCALLTYPE PairWithProtectionLevelAsync(int32_t level, IAsyncOperationAbi<IDevicePairingResultAbi *> **op) = 0;
+};
+
+struct IDeviceInformationCustomPairingAbi : IInspectableAbi {
+    virtual HRESULT STDMETHODCALLTYPE PairAsync(uint32_t kinds, IAsyncOperationAbi<IDevicePairingResultAbi *> **op) = 0;
+    virtual HRESULT STDMETHODCALLTYPE PairWithProtectionLevelAsync(uint32_t kinds, int32_t level, IAsyncOperationAbi<IDevicePairingResultAbi *> **op) = 0;
+    virtual HRESULT STDMETHODCALLTYPE PairWithProtectionLevelAndSettingsAsync(uint32_t kinds, int32_t level, void *settings, IAsyncOperationAbi<IDevicePairingResultAbi *> **op) = 0;
+    virtual HRESULT STDMETHODCALLTYPE add_PairingRequested(void *handler, EventToken *token) = 0;
+    virtual HRESULT STDMETHODCALLTYPE remove_PairingRequested(EventToken token) = 0;
+};
+
+struct IDeviceInformationPairing2Abi : IInspectableAbi {
+    virtual HRESULT STDMETHODCALLTYPE get_ProtectionLevel(int32_t *) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_Custom(IDeviceInformationCustomPairingAbi **value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE PairWithProtectionLevelAndSettingsAsync(int32_t, void *, void **) = 0;
+    virtual HRESULT STDMETHODCALLTYPE UnpairAsync(void **) = 0;
+};
+
+struct IDevicePairingRequestedEventArgsAbi : IInspectableAbi {
+    virtual HRESULT STDMETHODCALLTYPE get_DeviceInformation(void **) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_PairingKind(uint32_t *value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_Pin(HString *value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE Accept() = 0;
+    virtual HRESULT STDMETHODCALLTYPE AcceptWithPin(HString pin) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetDeferral(void **) = 0;
+};
+
 struct IBluetoothLEDevice3Abi : IInspectableAbi {
     virtual HRESULT STDMETHODCALLTYPE get_DeviceAccessInformation(void **) = 0;
     virtual HRESULT STDMETHODCALLTYPE RequestAccessAsync(void **) = 0;
@@ -222,7 +269,11 @@ constexpr GUID kIidIBufferByteAccess = {0x905A0FEF, 0xBC53, 0x11DF, {0x8C, 0x49,
 constexpr GUID kIidIBufferFactory = {0x71AF914D, 0xC10F, 0x484B, {0xBC, 0x50, 0x14, 0xBC, 0x62, 0x3B, 0x3A, 0x27}};
 constexpr GUID kIidIAdvWatcher = {0xA6AC336F, 0xF3D3, 0x4297, {0x8D, 0x6C, 0xC8, 0x1E, 0xA6, 0x62, 0x3F, 0x40}};
 constexpr GUID kIidIBleDeviceStatics = {0xC8CF1A19, 0xF0B6, 0x4BF0, {0x86, 0x89, 0x41, 0x30, 0x3D, 0xE2, 0xD9, 0xF4}};
+constexpr GUID kIidIBleDevice2 = {0x26F062B3, 0x7AEE, 0x4D31, {0xBA, 0xBA, 0xB1, 0xB9, 0x77, 0x5F, 0x59, 0x16}};
 constexpr GUID kIidIBleDevice3 = {0xAEE9E493, 0x44AC, 0x40DC, {0xAF, 0x33, 0xB2, 0xC1, 0x3C, 0x01, 0xCA, 0x46}};
+constexpr GUID kIidIDevInfo2 = {0xF156A638, 0x7997, 0x48D9, {0xA1, 0x0C, 0x26, 0x9D, 0x46, 0x53, 0x3F, 0x48}};
+constexpr GUID kIidIDevPairing = {0x2C4769F5, 0xF684, 0x40D5, {0x84, 0x69, 0xE8, 0xDB, 0xAA, 0xB7, 0x04, 0x85}};
+constexpr GUID kIidIDevPairing2 = {0xF68612FD, 0x0AEE, 0x4328, {0x85, 0xCC, 0x1C, 0x74, 0x2B, 0xB1, 0x79, 0x0D}};
 constexpr GUID kIidIGattService3 = {0xB293A950, 0x0C53, 0x437C, {0xA9, 0xB3, 0x5C, 0x32, 0x10, 0xC6, 0xE5, 0x69}};
 constexpr GUID kIidIGattCharacteristic = {0x59CB50C1, 0x5934, 0x4F68, {0xA1, 0x98, 0xEB, 0x86, 0x4F, 0xA4, 0x4E, 0x6B}};
 
@@ -230,7 +281,9 @@ constexpr GUID kIidIGattCharacteristic = {0x59CB50C1, 0x5934, 0x4F68, {0xA1, 0x9
 constexpr GUID kIidHandlerAdvReceived = {0x90EB4ECA, 0xD465, 0x5EA0, {0xA6, 0x1C, 0x03, 0x3C, 0x8C, 0x5E, 0xCE, 0xF2}};
 constexpr GUID kIidHandlerConnChanged = {0xA90661E2, 0x372E, 0x5D1E, {0xBB, 0xBB, 0xB8, 0xA2, 0xCE, 0x0E, 0x7C, 0x4D}};
 constexpr GUID kIidHandlerValChanged = {0xC1F420F6, 0x6292, 0x5760, {0xA2, 0xC9, 0x9D, 0xDF, 0x98, 0x68, 0x3C, 0xFC}};
+constexpr GUID kIidHandlerPairReq = {0xFA65231F, 0x4178, 0x5DE1, {0xB2, 0xCC, 0x03, 0xE2, 0x2D, 0x77, 0x02, 0xB4}};
 constexpr GUID kIidOpDoneBleDevice = {0x9156B79F, 0xC54A, 0x5277, {0x8F, 0x8B, 0xD2, 0xCC, 0x43, 0xC7, 0xE0, 0x04}};
+constexpr GUID kIidOpDonePairRes = {0x7EE0247F, 0x5F57, 0x5CB2, {0xB4, 0x0E, 0x18, 0xB5, 0xA2, 0x11, 0xD6, 0xC3}};
 constexpr GUID kIidOpDoneServices = {0x74AB0892, 0xA631, 0x5D6C, {0xB1, 0xB4, 0xBD, 0x2E, 0x1A, 0x74, 0x1A, 0x9B}};
 constexpr GUID kIidOpDoneChars = {0xD6A15475, 0x1E72, 0x5C56, {0x98, 0xE8, 0x88, 0xF4, 0xBC, 0x3E, 0x03, 0x13}};
 constexpr GUID kIidOpDoneGattStatus = {0x2154117A, 0x978D, 0x59DB, {0x99, 0xCF, 0x6B, 0x69, 0x0C, 0xB3, 0x38, 0x9B}};
@@ -474,6 +527,19 @@ ComPtr<IBufferAbi> bytesToBuffer(const QByteArray &data)
     return buf;
 }
 
+QString pairingStatusText(int32_t st)
+{
+    switch (st) {
+    case 1: return QStringLiteral("BLE device not ready to pair");
+    case 4: return QStringLiteral("BLE pairing rejected by meter");
+    case 7: return QStringLiteral("BLE pairing timed out");
+    case 9: return QStringLiteral("BLE authentication failed (wrong 6-digit PIN?)");
+    case 12: return QStringLiteral("BLE pairing access denied");
+    case 14: return QStringLiteral("BLE pairing cancelled");
+    default: return QStringLiteral("BLE pairing failed (status %1)").arg(st);
+    }
+}
+
 QString gattStatusText(int32_t st)
 {
     switch (st) {
@@ -618,17 +684,22 @@ void BleScanner::stop()
 struct BleUartLink::Impl {
     BleScanner *scanner = nullptr;
     ComPtr<IBluetoothLEDeviceAbi> dev;
+    ComPtr<IDeviceInformationPairing2Abi> pendingPairing;
+    ComPtr<IDeviceInformationCustomPairingAbi> customPairing;
+    EventToken pairToken{};
     ComPtr<IGattDeviceService3Abi> svc;
     ComPtr<IGattSessionAbi> session;
     ComPtr<IGattCharacteristicAbi> rxChar;
     ComPtr<IGattCharacteristicAbi> txChar;
     EventToken connToken{};
     EventToken notifyToken{};
+    QString displayName;
     unsigned gen = 0;
     int chunkSize = kBleDefaultChunk;
     bool open = false;
 
     void startFromAddress(BleUartLink *q, uint64_t addr, unsigned myGen);
+    void checkPairingOrDiscover(BleUartLink *q, unsigned myGen);
     void queryNusService(BleUartLink *q, unsigned myGen);
     void queryCharacteristics(BleUartLink *q, unsigned myGen);
     void enableNotifications(BleUartLink *q, unsigned myGen);
@@ -667,6 +738,12 @@ void BleUartLink::disconnectLink()
         d->scanner->deleteLater();
         d->scanner = nullptr;
     }
+    if (d->customPairing && d->pairToken.value != 0) {
+        d->customPairing->remove_PairingRequested(d->pairToken);
+        d->pairToken = {};
+    }
+    d->customPairing.reset();
+    d->pendingPairing.reset();
     if (d->txChar && d->notifyToken.value != 0) {
         d->txChar->remove_ValueChanged(d->notifyToken);
         d->notifyToken = {};
@@ -699,6 +776,7 @@ void BleUartLink::connectTo(const QString &targetId, const QString &targetName)
         return;
     }
     const unsigned myGen = d->gen;
+    d->displayName = targetName.isEmpty() ? targetId : targetName;
     uint64_t addr = 0;
     if (parseBtAddr(targetId, addr)) {
         emit status(QStringLiteral("connecting BLE %1").arg(targetName.isEmpty() ? targetId : targetName));
@@ -782,14 +860,127 @@ void BleUartLink::Impl::startFromAddress(BleUartLink *q, uint64_t addr, unsigned
                     });
                 self->d->dev->add_ConnectionStatusChanged(connHandler, &self->d->connToken);
                 connHandler->Release();
-                emit self->status(QStringLiteral("BLE device opened, discovering Nordic UART service"));
-                self->d->queryNusService(self, myGen);
+                self->d->checkPairingOrDiscover(self, myGen);
             }, Qt::QueuedConnection);
         });
     hr = op->put_Completed(done);
     done->Release();
     if (FAILED(hr))
         emit q->errorOccurred(QObject::tr("BLE connect async failed (0x%1)").arg(uint32_t(hr), 8, 16, QLatin1Char('0')));
+}
+
+void BleUartLink::Impl::checkPairingOrDiscover(BleUartLink *q, unsigned myGen)
+{
+    ComPtr<IBluetoothLEDevice2Abi> dev2;
+    ComPtr<IInspectableAbi> devInfoUnk;
+    ComPtr<IDeviceInformation2Abi> devInfo2;
+    ComPtr<IInspectableAbi> pairingUnk;
+    ComPtr<IDeviceInformationPairingAbi> pairing;
+    if (dev
+        && SUCCEEDED(dev->QueryInterface(kIidIBleDevice2, reinterpret_cast<void **>(dev2.put()))) && dev2
+        && SUCCEEDED(dev2->get_DeviceInformation(devInfoUnk.put())) && devInfoUnk
+        && SUCCEEDED(devInfoUnk->QueryInterface(kIidIDevInfo2, reinterpret_cast<void **>(devInfo2.put()))) && devInfo2
+        && SUCCEEDED(devInfo2->get_Pairing(pairingUnk.put())) && pairingUnk
+        && SUCCEEDED(pairingUnk->QueryInterface(kIidIDevPairing, reinterpret_cast<void **>(pairing.put()))) && pairing) {
+        bool isPaired = false;
+        bool canPair = false;
+        pairing->get_IsPaired(&isPaired);
+        pairing->get_CanPair(&canPair);
+        if (!isPaired && canPair) {
+            ComPtr<IDeviceInformationPairing2Abi> pairing2;
+            if (SUCCEEDED(pairingUnk->QueryInterface(kIidIDevPairing2, reinterpret_cast<void **>(pairing2.put()))) && pairing2) {
+                pendingPairing = std::move(pairing2);
+                emit q->status(QStringLiteral("BLE device not paired, requesting 6-digit PIN"));
+                emit q->pairingPinRequested(displayName);
+                return;
+            }
+        }
+    }
+    emit q->status(QStringLiteral("BLE device paired, discovering Nordic UART service"));
+    queryNusService(q, myGen);
+}
+
+void BleUartLink::providePairingPin(const QString &pin)
+{
+    if (!d->pendingPairing)
+        return;
+    ComPtr<IDeviceInformationPairing2Abi> pairing2 = std::move(d->pendingPairing);
+    const QString cleanPin = pin.trimmed();
+    if (cleanPin.isEmpty()) {
+        emit errorOccurred(tr("BLE pairing cancelled"));
+        return;
+    }
+    ComPtr<IDeviceInformationCustomPairingAbi> custom;
+    HRESULT hr = pairing2->get_Custom(custom.put());
+    if (FAILED(hr) || !custom) {
+        emit errorOccurred(tr("Windows custom BLE pairing unavailable (0x%1)").arg(uint32_t(hr), 8, 16, QLatin1Char('0')));
+        return;
+    }
+    d->customPairing = custom;
+    const unsigned myGen = d->gen;
+    const std::wstring wpin = cleanPin.toStdWString();
+    auto *reqHandler = new WinRtDelegate<IDeviceInformationCustomPairingAbi *, IDevicePairingRequestedEventArgsAbi *>(
+        kIidHandlerPairReq,
+        [wpin](IDeviceInformationCustomPairingAbi *, IDevicePairingRequestedEventArgsAbi *args) {
+            if (!args)
+                return;
+            uint32_t kind = 0;
+            args->get_PairingKind(&kind);
+            if (kind == 4) { // ProvidePin
+                HStr pinH(wpin.c_str());
+                args->AcceptWithPin(pinH.get());
+            } else {
+                args->Accept();
+            }
+        });
+    hr = d->customPairing->add_PairingRequested(reqHandler, &d->pairToken);
+    reqHandler->Release();
+    if (FAILED(hr)) {
+        d->customPairing.reset();
+        emit errorOccurred(tr("Cannot register BLE PIN handler (0x%1)").arg(uint32_t(hr), 8, 16, QLatin1Char('0')));
+        return;
+    }
+    emit status(QStringLiteral("pairing BLE %1 with PIN...").arg(d->displayName));
+    ComPtr<IAsyncOperationAbi<IDevicePairingResultAbi *>> op;
+    // DevicePairingKinds::ProvidePin (0x4) | ConfirmOnly (0x1), ProtectionLevel::EncryptionAndAuthentication (3)
+    hr = d->customPairing->PairWithProtectionLevelAsync(0x4 | 0x1, 3, op.put());
+    if (FAILED(hr) || !op) {
+        d->customPairing->remove_PairingRequested(d->pairToken);
+        d->pairToken = {};
+        d->customPairing.reset();
+        emit errorOccurred(tr("BLE pairing request failed (0x%1)").arg(uint32_t(hr), 8, 16, QLatin1Char('0')));
+        return;
+    }
+    QPointer<BleUartLink> self(this);
+    auto *done = new WinRtDelegate<IAsyncOperationAbi<IDevicePairingResultAbi *> *, int32_t>(
+        kIidOpDonePairRes,
+        [self, myGen](IAsyncOperationAbi<IDevicePairingResultAbi *> *asyncOp, int32_t asyncStatus) {
+            IDevicePairingResultAbi *rawRes = nullptr;
+            HRESULT r = (asyncStatus == 1 && asyncOp) ? asyncOp->GetResults(&rawRes) : E_FAIL;
+            ComPtr<IDevicePairingResultAbi> res(rawRes);
+            int32_t st = -1;
+            if (SUCCEEDED(r) && res)
+                res->get_Status(&st);
+            QMetaObject::invokeMethod(self, [self, myGen, r, st] {
+                if (!self || myGen != self->d->gen)
+                    return;
+                if (self->d->customPairing && self->d->pairToken.value != 0) {
+                    self->d->customPairing->remove_PairingRequested(self->d->pairToken);
+                    self->d->pairToken = {};
+                }
+                self->d->customPairing.reset();
+                if (FAILED(r) || (st != 0 && st != 3)) { // 0=Paired, 3=AlreadyPaired
+                    emit self->errorOccurred(pairingStatusText(st));
+                    return;
+                }
+                emit self->status(QStringLiteral("BLE paired, discovering Nordic UART service"));
+                self->d->queryNusService(self, myGen);
+            }, Qt::QueuedConnection);
+        });
+    hr = op->put_Completed(done);
+    done->Release();
+    if (FAILED(hr))
+        emit errorOccurred(tr("BLE pairing async failed (0x%1)").arg(uint32_t(hr), 8, 16, QLatin1Char('0')));
 }
 
 void BleUartLink::Impl::queryNusService(BleUartLink *q, unsigned myGen)
@@ -1356,6 +1547,11 @@ void BleUartLink::Impl::connectInfo(BleUartLink *q, const QBluetoothDeviceInfo &
         svc->discoverDetails();
     });
     ctrl->connectToDevice();
+}
+
+void BleUartLink::providePairingPin(const QString &pin)
+{
+    Q_UNUSED(pin);
 }
 
 void BleUartLink::writeChunk(const QByteArray &chunk)

@@ -25,6 +25,7 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFormLayout>
+#include <QInputDialog>
 #include <QMenu>
 #include <QSettings>
 #include <QStackedWidget>
@@ -53,6 +54,7 @@
 #include <QTime>
 #include <QTimer>
 #include <QUrl>
+#include <QUrlQuery>
 #include <QVBoxLayout>
 #ifdef ZOYI_HAS_BLUETOOTH
 #include "core/bletransport.h"
@@ -81,6 +83,13 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, int mcpPort, QWidg
     , m_verbose(verbose)
     , m_cliPort(ScpiClient::normalizeTarget(autoPort))
 {
+    if (ScpiClient::isBleTarget(autoPort)) {
+        const int qpos = autoPort.indexOf(QLatin1Char('?'));
+        if (qpos >= 0)
+            m_cliBlePin = QUrlQuery(autoPort.mid(qpos + 1))
+                              .queryItemValue(QStringLiteral("pin"), QUrl::FullyDecoded)
+                              .trimmed();
+    }
     setWindowTitle(tr("ZOYI ZT703S / ZT706S - zoyi_gui %1").arg(QLatin1String(ZOYI_GUI_VERSION)));
     resize(1440, 900);
 
@@ -390,7 +399,24 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, int mcpPort, QWidg
     connect(m_thread, &QThread::finished, m_pump, &QObject::deleteLater);
 
     connect(this, &MainWindow::wantOpen, m_client, &ScpiClient::openPort);
+    connect(this, &MainWindow::wantBlePin, m_client, &ScpiClient::provideBlePairingPin);
     connect(this, &MainWindow::wantClose, m_client, &ScpiClient::closePort);
+    connect(m_client, &ScpiClient::blePairingPinRequested, this, [this](const QString &devName) {
+        if (!m_connecting)
+            return;
+        if (!m_cliBlePin.isEmpty()) {
+            const QString pin = m_cliBlePin;
+            m_cliBlePin.clear();
+            emit wantBlePin(pin);
+            return;
+        }
+        bool ok = false;
+        const QString pin = QInputDialog::getText(
+            this, tr("Bluetooth LE Pairing"),
+            tr("Enter the 6-digit BLE PIN shown on the meter for %1:").arg(devName),
+            QLineEdit::Normal, QString(), &ok);
+        emit wantBlePin(ok ? pin.trimmed() : QString());
+    });
     connect(this, &MainWindow::wantLeave, m_client, &ScpiClient::leaveThenClose);
     connect(this, &MainWindow::wantModeSwitch, m_client, &ScpiClient::commandThenClose);
     connect(this, &MainWindow::wantCommand, m_client, &ScpiClient::command);

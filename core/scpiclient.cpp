@@ -430,6 +430,14 @@ qint64 ScpiClient::writeWire(const QByteArray &bytes)
 
 void ScpiClient::openPort(const QString &name)
 {
+    QString cliPin;
+    if (isBleTarget(name)) {
+        const int qpos = name.indexOf(QLatin1Char('?'));
+        if (qpos >= 0) {
+            const QUrlQuery q(name.mid(qpos + 1));
+            cliPin = q.queryItemValue(QStringLiteral("pin"), QUrl::FullyDecoded).trimmed();
+        }
+    }
     const QString target = normalizeTarget(name);
     if (isTransportOpen() || isConnecting()) {
         if (m_target == target)
@@ -462,6 +470,7 @@ void ScpiClient::openPort(const QString &name)
 #ifdef ZOYI_HAS_BLUETOOTH
         m_transport = Transport::Ble;
         m_bleLastErr.clear();
+        m_blePin = cliPin;
         m_bleReady = false;
         m_bleWriteBusy = false;
         m_bleTxBuf.clear();
@@ -473,6 +482,18 @@ void ScpiClient::openPort(const QString &name)
         m_ble = new BleUartLink(this);
         connect(m_ble, &BleUartLink::status, this, [this](const QString &msg) {
             emit traffic(QStringLiteral(". ") + msg);
+        });
+        connect(m_ble, &BleUartLink::pairingPinRequested, this, [this](const QString &devName) {
+            if (!m_netConnecting || !m_ble)
+                return;
+            if (!m_blePin.isEmpty()) {
+                const QString pin = m_blePin;
+                m_blePin.clear();
+                m_ble->providePairingPin(pin);
+                return;
+            }
+            m_connectTimer.stop(); // don't time out while the user enters the 6-digit PIN
+            emit blePairingPinRequested(devName);
         });
         connect(m_ble, &BleUartLink::connected, this, &ScpiClient::onBleConnected);
         connect(m_ble, &BleUartLink::disconnected, this, &ScpiClient::onBleDisconnected);
@@ -863,6 +884,19 @@ void ScpiClient::afterDtr()
     emit traffic(QStringLiteral(". link up %1 115200 8N1 DTR").arg(m_port.portName()));
     emit opened(m_port.portName());
     pump();
+}
+
+void ScpiClient::provideBlePairingPin(const QString &pin)
+{
+#ifdef ZOYI_HAS_BLUETOOTH
+    if (m_transport != Transport::Ble || !m_netConnecting || !m_ble)
+        return;
+    if (!pin.trimmed().isEmpty())
+        m_connectTimer.start(kBleConnectTimeoutMs);
+    m_ble->providePairingPin(pin);
+#else
+    Q_UNUSED(pin);
+#endif
 }
 
 void ScpiClient::closePort()

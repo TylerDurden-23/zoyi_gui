@@ -72,9 +72,11 @@ signals:
     void traffic(const QString &line); // "-> cmd" / "<- reply" / ". info" / "! problem"
     void scpiError(const QString &err); // SYST:ERR? code != 0
     void resynced(); // the link is clean again; requests in flight before it were dropped unanswered
+    void blePairingPinRequested(const QString &deviceName);
 
 public slots:
     void openPort(const QString &name);
+    void provideBlePairingPin(const QString &pin);
     void closePort();
     // SYST:PAR OFF on Disconnect or quit: queues dropped, sent after the in-flight replies,
     // then closed (at most 3 s: a held FRAM? can lose it).
@@ -194,6 +196,7 @@ private:
     QElapsedTimer m_wsPingClock; // rate-limit WebSocket keepalive PING frames
 #ifdef ZOYI_HAS_BLUETOOTH
     QString m_bleLastErr;
+    QString m_blePin;
     BleUartLink *m_ble = nullptr;
     QByteArray m_bleTxBuf;
     int m_bleChunkSize = 20;
