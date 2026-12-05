@@ -19,13 +19,13 @@
 #include <QCloseEvent>
 #include <QComboBox>
 #include <QDateTime>
+#include <QDesktopServices>
 #include <QDialog>
 #include <QDir>
 #include <QDockWidget>
 #include <QFile>
 #include <QFileDialog>
 #include <QFormLayout>
-#include <QInputDialog>
 #include <QMenu>
 #include <QSettings>
 #include <QStackedWidget>
@@ -54,7 +54,6 @@
 #include <QTime>
 #include <QTimer>
 #include <QUrl>
-#include <QUrlQuery>
 #include <QVBoxLayout>
 #ifdef ZOYI_HAS_BLUETOOTH
 #include "core/bletransport.h"
@@ -83,13 +82,6 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, int mcpPort, QWidg
     , m_verbose(verbose)
     , m_cliPort(ScpiClient::normalizeTarget(autoPort))
 {
-    if (ScpiClient::isBleTarget(autoPort)) {
-        const int qpos = autoPort.indexOf(QLatin1Char('?'));
-        if (qpos >= 0)
-            m_cliBlePin = QUrlQuery(autoPort.mid(qpos + 1))
-                              .queryItemValue(QStringLiteral("pin"), QUrl::FullyDecoded)
-                              .trimmed();
-    }
     setWindowTitle(tr("ZOYI ZT703S / ZT706S - zoyi_gui %1").arg(QLatin1String(ZOYI_GUI_VERSION)));
     resize(1440, 900);
 
@@ -399,24 +391,7 @@ MainWindow::MainWindow(const QString &autoPort, bool verbose, int mcpPort, QWidg
     connect(m_thread, &QThread::finished, m_pump, &QObject::deleteLater);
 
     connect(this, &MainWindow::wantOpen, m_client, &ScpiClient::openPort);
-    connect(this, &MainWindow::wantBlePin, m_client, &ScpiClient::provideBlePairingPin);
     connect(this, &MainWindow::wantClose, m_client, &ScpiClient::closePort);
-    connect(m_client, &ScpiClient::blePairingPinRequested, this, [this](const QString &devName) {
-        if (!m_connecting)
-            return;
-        if (!m_cliBlePin.isEmpty()) {
-            const QString pin = m_cliBlePin;
-            m_cliBlePin.clear();
-            emit wantBlePin(pin);
-            return;
-        }
-        bool ok = false;
-        const QString pin = QInputDialog::getText(
-            this, tr("Bluetooth LE Pairing"),
-            tr("Enter the 6-digit BLE PIN shown on the meter for %1:").arg(devName),
-            QLineEdit::Normal, QString(), &ok);
-        emit wantBlePin(ok ? pin.trimmed() : QString());
-    });
     connect(this, &MainWindow::wantLeave, m_client, &ScpiClient::leaveThenClose);
     connect(this, &MainWindow::wantModeSwitch, m_client, &ScpiClient::commandThenClose);
     connect(this, &MainWindow::wantCommand, m_client, &ScpiClient::command);
@@ -1008,6 +983,14 @@ void MainWindow::showWirelessDialog()
     auto *bleStatus = new QLabel(blePage);
     bleStatus->setProperty("cls", QStringLiteral("dim"));
     bleBar->addWidget(scanBtn);
+#ifdef ZOYI_HAS_WINRT_BLE
+    auto *btSettingsBtn = new QPushButton(tr("Bluetooth Settings..."), blePage);
+    btSettingsBtn->setToolTip(tr("Open Windows Bluetooth settings to pair the meter using its 6-digit BLE PIN"));
+    connect(btSettingsBtn, &QPushButton::clicked, &dlg, [] {
+        QDesktopServices::openUrl(QUrl(QStringLiteral("ms-settings:bluetooth")));
+    });
+    bleBar->addWidget(btSettingsBtn);
+#endif
     bleBar->addWidget(allBleBox);
     bleBar->addStretch(1);
     bleBar->addWidget(bleStatus);
@@ -1121,9 +1104,16 @@ void MainWindow::showWirelessDialog()
 #ifdef ZOYI_HAS_BLUETOOTH
         blePage->setVisible(isBle);
         if (isBle) {
+#ifdef ZOYI_HAS_WINRT_BLE
+            note->setText(
+                tr("Enable Bluetooth LE on the meter (Settings -> Wireless Module). "
+                   "Before connecting for the first time on Windows, pair the meter in "
+                   "Bluetooth Settings using the 6-digit BLE PIN shown on the meter."));
+#else
             note->setText(
                 tr("Enable Bluetooth LE on the meter (Settings -> Wireless Module). "
                    "When pairing for the first time, enter the 6-digit BLE PIN shown on the meter."));
+#endif
             rebuildBleList();
             if (!bleScan->isActive() && discovered.isEmpty())
                 startBleScan();

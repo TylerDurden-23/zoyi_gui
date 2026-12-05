@@ -44,7 +44,6 @@ public:
     ~BleUartLink() override;
 
     void connectTo(const QString &targetId, const QString &targetName = QString());
-    void providePairingPin(const QString &pin);
     void disconnectLink();
     bool isOpen() const;
     int chunkSize() const;
@@ -52,7 +51,6 @@ public:
 
 signals:
     void status(const QString &msg);
-    void pairingPinRequested(const QString &deviceName);
     void connected(int chunkSize);
     void disconnected();
     void dataReceived(const QByteArray &data);
