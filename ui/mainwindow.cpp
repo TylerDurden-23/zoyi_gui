@@ -39,6 +39,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QMetaType>
 #include <QPlainTextEdit>
 #include <QPushButton>
@@ -53,6 +54,12 @@
 #include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
+#ifdef ZOYI_HAS_BLUETOOTH
+#include <QBluetoothAddress>
+#include <QBluetoothDeviceDiscoveryAgent>
+#include <QBluetoothDeviceInfo>
+#include <QBluetoothUuid>
+#endif
 
 #include <cmath>
 #include <cstdio>
@@ -908,22 +915,47 @@ void MainWindow::showWirelessDialog()
     QDialog dlg(this);
     dlg.setWindowTitle(tr("Connect to OpenOSC Wireless Module"));
     auto *lay = new QVBoxLayout(&dlg);
-    auto *form = new QFormLayout;
 
-    auto *hostBox = new QComboBox(&dlg);
-    hostBox->setEditable(true);
-    hostBox->setMinimumWidth(260);
-    QStringList hosts;
     QString initScheme = QStringLiteral("ws");
     int initPort = 5026;
     if (!m_wirelessTargets.isEmpty()) {
-        const QUrl u(m_wirelessTargets.first());
-        if (!u.scheme().isEmpty())
-            initScheme = u.scheme().toLower();
-        if (u.port() > 0)
-            initPort = u.port();
+        const QString &first = m_wirelessTargets.first();
+        if (ScpiClient::isBleTarget(first)) {
+#ifdef ZOYI_HAS_BLUETOOTH
+            initScheme = QStringLiteral("ble");
+#endif
+        } else {
+            const QUrl u(first);
+            if (!u.scheme().isEmpty())
+                initScheme = u.scheme().toLower();
+            if (u.port() > 0)
+                initPort = u.port();
+        }
     }
+
+    auto *topForm = new QFormLayout;
+    auto *transportBox = new QComboBox(&dlg);
+    transportBox->addItem(tr("WebSocket (port 5026, low-latency Wi-Fi)"), QStringLiteral("ws"));
+    transportBox->addItem(tr("Raw TCP (port 5025, Wi-Fi / BLE bridge)"), QStringLiteral("tcp"));
+#ifdef ZOYI_HAS_BLUETOOTH
+    transportBox->addItem(tr("Bluetooth LE (direct, Nordic UART)"), QStringLiteral("ble"));
+#endif
+    const int initIdx = transportBox->findData(initScheme);
+    transportBox->setCurrentIndex(initIdx >= 0 ? initIdx : 0);
+    topForm->addRow(tr("Transport"), transportBox);
+    lay->addLayout(topForm);
+
+    auto *netPage = new QWidget(&dlg);
+    auto *form = new QFormLayout(netPage);
+    form->setContentsMargins(0, 0, 0, 0);
+
+    auto *hostBox = new QComboBox(netPage);
+    hostBox->setEditable(true);
+    hostBox->setMinimumWidth(260);
+    QStringList hosts;
     for (const QString &t : m_wirelessTargets) {
+        if (ScpiClient::isBleTarget(t))
+            continue;
         const QString h = QUrl(t).host();
         if (!h.isEmpty() && !hosts.contains(h))
             hosts << h;
@@ -936,36 +968,178 @@ void MainWindow::showWirelessDialog()
     hostBox->addItems(hosts);
     form->addRow(tr("Host / IP"), hostBox);
 
-    auto *transportBox = new QComboBox(&dlg);
-    transportBox->addItem(tr("WebSocket (port 5026, low-latency Wi-Fi)"), QStringLiteral("ws"));
-    transportBox->addItem(tr("Raw TCP (port 5025, Wi-Fi / BLE bridge)"), QStringLiteral("tcp"));
-    transportBox->setCurrentIndex(initScheme == QLatin1String("tcp") ? 1 : 0);
-    form->addRow(tr("Transport"), transportBox);
-
-    auto *portSpin = new QSpinBox(&dlg);
+    auto *portSpin = new QSpinBox(netPage);
     portSpin->setRange(1, 65535);
     portSpin->setValue(initPort);
     form->addRow(tr("Port"), portSpin);
+    lay->addWidget(netPage);
 
-    connect(transportBox, QOverload<int>::of(&QComboBox::currentIndexChanged), &dlg,
-            [transportBox, portSpin](int i) {
-                const bool ws = transportBox->itemData(i).toString() == QLatin1String("ws");
-                if (ws && portSpin->value() == 5025)
-                    portSpin->setValue(5026);
-                else if (!ws && portSpin->value() == 5026)
-                    portSpin->setValue(5025);
+#ifdef ZOYI_HAS_BLUETOOTH
+    auto *blePage = new QWidget(&dlg);
+    auto *bleLay = new QVBoxLayout(blePage);
+    bleLay->setContentsMargins(0, 0, 0, 0);
+
+    auto *bleBar = new QHBoxLayout;
+    auto *scanBtn = new QPushButton(tr("Scan"), blePage);
+    auto *allBleBox = new QCheckBox(tr("Show all BLE devices"), blePage);
+    auto *bleStatus = new QLabel(blePage);
+    bleStatus->setProperty("cls", QStringLiteral("dim"));
+    bleBar->addWidget(scanBtn);
+    bleBar->addWidget(allBleBox);
+    bleBar->addStretch(1);
+    bleBar->addWidget(bleStatus);
+    bleLay->addLayout(bleBar);
+
+    auto *bleList = new QListWidget(blePage);
+    bleList->setMinimumHeight(130);
+    bleLay->addWidget(bleList);
+    lay->addWidget(blePage);
+
+    auto *bleScan = new QBluetoothDeviceDiscoveryAgent(&dlg);
+    bleScan->setLowEnergyDiscoveryTimeout(10000);
+    const QBluetoothUuid nusUuid(QStringLiteral("{6e400001-b5a3-f393-e0a9-e50e24dcca9e}"));
+    QList<QBluetoothDeviceInfo> discovered;
+
+    auto rebuildBleList = [this, bleList, allBleBox, &discovered, nusUuid]() {
+        const QString prev = bleList->currentItem()
+                                 ? bleList->currentItem()->data(Qt::UserRole).toString()
+                                 : QString();
+        bleList->clear();
+        QStringList seenIds;
+        for (const QBluetoothDeviceInfo &info : discovered) {
+            const bool isOpenOsc = info.serviceUuids().contains(nusUuid)
+                                   || info.name().contains(QLatin1String("OpenOSC"), Qt::CaseInsensitive);
+            if (!allBleBox->isChecked() && !isOpenOsc)
+                continue;
+            const QString id = !info.address().isNull()
+                                   ? info.address().toString()
+                                   : info.deviceUuid().toString(QUuid::WithoutBraces);
+            if (id.isEmpty())
+                continue;
+            seenIds << id.toLower();
+            const QString name = info.name().trimmed();
+            const QString target = ScpiClient::makeBleTarget(id, name);
+            QString label = name.isEmpty() ? id : QStringLiteral("%1  (%2)").arg(name, id);
+            if (info.rssi() < 0)
+                label += QStringLiteral("  [%1 dBm]").arg(info.rssi());
+            auto *item = new QListWidgetItem(label, bleList);
+            item->setData(Qt::UserRole, target);
+            if (target == prev)
+                bleList->setCurrentItem(item);
+        }
+        for (const QString &t : m_wirelessTargets) {
+            QString id, name;
+            if (!ScpiClient::parseBleTarget(t, id, name) || seenIds.contains(id.toLower()))
+                continue;
+            const QString label = name.isEmpty()
+                                      ? QStringLiteral("%1  (saved)").arg(id)
+                                      : QStringLiteral("%1  (%2, saved)").arg(name, id);
+            auto *item = new QListWidgetItem(label, bleList);
+            item->setData(Qt::UserRole, t);
+            if (t == prev)
+                bleList->setCurrentItem(item);
+        }
+        if (!bleList->currentItem() && bleList->count() > 0)
+            bleList->setCurrentRow(0);
+    };
+
+    auto startBleScan = [bleScan, scanBtn, bleStatus, &discovered, rebuildBleList]() {
+        if (bleScan->isActive())
+            bleScan->stop();
+        discovered.clear();
+        rebuildBleList();
+        scanBtn->setEnabled(false);
+        bleStatus->setText(tr("Scanning..."));
+        bleScan->start(QBluetoothDeviceDiscoveryAgent::LowEnergyMethod);
+    };
+
+    connect(scanBtn, &QPushButton::clicked, &dlg, startBleScan);
+    connect(allBleBox, &QCheckBox::toggled, &dlg, rebuildBleList);
+    connect(bleList, &QListWidget::itemDoubleClicked, &dlg, [&dlg](QListWidgetItem *) {
+        dlg.accept();
+    });
+    auto upsertBleDevice = [&discovered, rebuildBleList](const QBluetoothDeviceInfo &info) {
+        if (!(info.coreConfigurations() & QBluetoothDeviceInfo::LowEnergyCoreConfiguration))
+            return;
+        const QString id = !info.address().isNull()
+                               ? info.address().toString()
+                               : info.deviceUuid().toString(QUuid::WithoutBraces);
+        if (id.isEmpty())
+            return;
+        for (int i = 0; i < discovered.size(); ++i) {
+            const QString eid = !discovered.at(i).address().isNull()
+                                    ? discovered.at(i).address().toString()
+                                    : discovered.at(i).deviceUuid().toString(QUuid::WithoutBraces);
+            if (eid.compare(id, Qt::CaseInsensitive) == 0) {
+                discovered[i] = info;
+                rebuildBleList();
+                return;
+            }
+        }
+        discovered.append(info);
+        rebuildBleList();
+    };
+    connect(bleScan, &QBluetoothDeviceDiscoveryAgent::deviceDiscovered, &dlg, upsertBleDevice);
+    connect(bleScan, &QBluetoothDeviceDiscoveryAgent::deviceUpdated, &dlg,
+            [upsertBleDevice](const QBluetoothDeviceInfo &info, QBluetoothDeviceInfo::Fields) {
+                upsertBleDevice(info);
             });
+    connect(bleScan, &QBluetoothDeviceDiscoveryAgent::finished, &dlg,
+            [scanBtn, bleStatus, bleList]() {
+                scanBtn->setEnabled(true);
+                bleStatus->setText(bleList->count() > 0
+                                       ? tr("%1 device(s) listed").arg(bleList->count())
+                                       : tr("No OpenOSC BLE device found"));
+            });
+    connect(bleScan, &QBluetoothDeviceDiscoveryAgent::errorOccurred, &dlg,
+            [scanBtn, bleStatus, bleScan](QBluetoothDeviceDiscoveryAgent::Error err) {
+                if (err == QBluetoothDeviceDiscoveryAgent::NoError)
+                    return;
+                scanBtn->setEnabled(true);
+                bleStatus->setText(bleScan->errorString());
+            });
+#endif
 
-    lay->addLayout(form);
-
-    auto *note = new QLabel(
-        tr("Enable Wi-Fi SCPI on the meter (Settings -> Wireless Module). "
-           "WebSocket enables low-latency Wi-Fi in Station mode. "
-           "For Bluetooth LE, run OpenOSC's ble_scpi.py bridge and connect to 127.0.0.1:5025 (Raw TCP)."),
-        &dlg);
+    auto *note = new QLabel(&dlg);
     note->setWordWrap(true);
     note->setProperty("cls", QStringLiteral("dim"));
     lay->addWidget(note);
+
+    auto syncModeUi = [&]() {
+        const QString scheme = transportBox->currentData().toString();
+        const bool isBle = scheme == QLatin1String("ble");
+        netPage->setVisible(!isBle);
+#ifdef ZOYI_HAS_BLUETOOTH
+        blePage->setVisible(isBle);
+        if (isBle) {
+            note->setText(
+                tr("Enable Bluetooth LE on the meter (Settings -> Wireless Module). "
+                   "When pairing for the first time, enter the 6-digit BLE PIN shown on the meter."));
+            rebuildBleList();
+            if (!bleScan->isActive() && discovered.isEmpty())
+                startBleScan();
+        } else {
+            if (bleScan->isActive())
+                bleScan->stop();
+            note->setText(
+                tr("Enable Wi-Fi SCPI on the meter (Settings -> Wireless Module). "
+                   "WebSocket enables low-latency Wi-Fi in Station mode."));
+        }
+#else
+        note->setText(
+            tr("Enable Wi-Fi SCPI on the meter (Settings -> Wireless Module). "
+               "WebSocket enables low-latency Wi-Fi in Station mode. "
+               "For Bluetooth LE on this build, run OpenOSC's ble_scpi.py bridge and connect to 127.0.0.1:5025 (Raw TCP)."));
+#endif
+        if (scheme == QLatin1String("ws") && portSpin->value() == 5025)
+            portSpin->setValue(5026);
+        else if (scheme == QLatin1String("tcp") && portSpin->value() == 5026)
+            portSpin->setValue(5025);
+        dlg.adjustSize();
+    };
+
+    connect(transportBox, QOverload<int>::of(&QComboBox::currentIndexChanged), &dlg,
+            [syncModeUi](int) { syncModeUi(); });
 
     auto *btns = new QHBoxLayout;
     if (!m_wirelessTargets.isEmpty()) {
@@ -989,40 +1163,58 @@ void MainWindow::showWirelessDialog()
     btns->addWidget(okBtn);
     lay->addLayout(btns);
 
-    if (dlg.exec() != QDialog::Accepted) {
+    syncModeUi();
+
+    const int res = dlg.exec();
+#ifdef ZOYI_HAS_BLUETOOTH
+    if (bleScan->isActive())
+        bleScan->stop();
+#endif
+    if (res != QDialog::Accepted) {
         // Restore selection if the user clicked "Wireless..." in the combo box and cancelled.
         if (m_ports->currentData().toString() == QLatin1String(kWirelessItemData))
             m_ports->setCurrentIndex(0);
         return;
     }
 
-    QString host = hostBox->currentText().trimmed();
-    if (host.isEmpty())
-        return;
+    const QString scheme = transportBox->currentData().toString();
     QString target;
-    if (ScpiClient::isNetworkTarget(host)) {
-        target = ScpiClient::normalizeTarget(host);
-    } else {
-        const QString scheme = transportBox->currentData().toString();
-        int port = portSpin->value();
-        // If the user typed host:port directly, use that port instead of duplicating it.
-        const int colon = host.lastIndexOf(QLatin1Char(':'));
-        if (colon > 0 && colon + 1 < host.size() && host.indexOf(QLatin1Char(':')) == colon) {
-            bool ok = false;
-            const int parsed = host.mid(colon + 1).toInt(&ok);
-            if (ok && parsed > 0 && parsed <= 65535) {
-                host = host.left(colon).trimmed();
-                port = parsed;
-            }
-        }
+#ifdef ZOYI_HAS_BLUETOOTH
+    if (scheme == QLatin1String("ble")) {
+        if (!bleList->currentItem())
+            return;
+        target = bleList->currentItem()->data(Qt::UserRole).toString();
+        if (target.isEmpty())
+            return;
+    } else
+#endif
+    {
+        QString host = hostBox->currentText().trimmed();
         if (host.isEmpty())
             return;
-        const QString hostFmt = host.contains(QLatin1Char(':')) && !host.startsWith(QLatin1Char('['))
-                                    ? QStringLiteral("[%1]").arg(host)
-                                    : host;
-        target = scheme == QLatin1String("ws")
-                     ? QStringLiteral("ws://%1:%2/scpi").arg(hostFmt).arg(port)
-                     : QStringLiteral("tcp://%1:%2").arg(hostFmt).arg(port);
+        if (ScpiClient::isNetworkTarget(host)) {
+            target = ScpiClient::normalizeTarget(host);
+        } else {
+            int port = portSpin->value();
+            // If the user typed host:port directly, use that port instead of duplicating it.
+            const int colon = host.lastIndexOf(QLatin1Char(':'));
+            if (colon > 0 && colon + 1 < host.size() && host.indexOf(QLatin1Char(':')) == colon) {
+                bool ok = false;
+                const int parsed = host.mid(colon + 1).toInt(&ok);
+                if (ok && parsed > 0 && parsed <= 65535) {
+                    host = host.left(colon).trimmed();
+                    port = parsed;
+                }
+            }
+            if (host.isEmpty())
+                return;
+            const QString hostFmt = host.contains(QLatin1Char(':')) && !host.startsWith(QLatin1Char('['))
+                                        ? QStringLiteral("[%1]").arg(host)
+                                        : host;
+            target = scheme == QLatin1String("ws")
+                         ? QStringLiteral("ws://%1:%2/scpi").arg(hostFmt).arg(port)
+                         : QStringLiteral("tcp://%1:%2").arg(hostFmt).arg(port);
+        }
     }
     rememberWirelessTarget(target);
     refreshPorts();

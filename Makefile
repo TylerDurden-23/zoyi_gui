@@ -13,13 +13,16 @@ QT_PLUGINS := $(QT_PREFIX)/share/qt6/plugins
 MOC       := $(QT_PREFIX)/share/qt6/bin/moc.exe
 
 QT_INCDIR := $(QT_PREFIX)/include/qt6
+HAS_BT    := $(if $(wildcard $(QT_LIBDIR)/Qt6Bluetooth.prl),1,)
 QT_INCS   := -I$(QT_INCDIR) -I$(QT_INCDIR)/QtCore -I$(QT_INCDIR)/QtGui \
-             -I$(QT_INCDIR)/QtWidgets -I$(QT_INCDIR)/QtSerialPort -I$(QT_INCDIR)/QtNetwork
+             -I$(QT_INCDIR)/QtWidgets -I$(QT_INCDIR)/QtSerialPort -I$(QT_INCDIR)/QtNetwork \
+             $(if $(HAS_BT),-I$(QT_INCDIR)/QtBluetooth)
 INCS      := $(QT_INCS) -I.
 # Compiler only: Qt as -isystem, so -MMD leaves Qt headers out of the .d
 # files. g++ writes them as C:/msys64/... and make reads "C:" as a target.
 # moc keeps INCS.
 CXX_INCS  := $(patsubst -I%,-isystem %,$(QT_INCS)) -I.
+MOC_DEFS  := $(if $(HAS_BT),-DZOYI_HAS_BLUETOOTH)
 
 BUILD  ?= build/win
 TARGET := $(BUILD)/zoyi_gui.exe
@@ -32,7 +35,8 @@ CXX      := g++
 # -> deterministic death). -DQT_STATIC: belt and braces for static kits.
 CXXFLAGS := -std=c++17 -O2 -g -Wall -Wextra \
             -DQT_NO_DEBUG -DQT_CORE_LIB -DQT_GUI_LIB -DQT_WIDGETS_LIB \
-            -DQT_SERIALPORT_LIB -DQT_NETWORK_LIB
+            -DQT_SERIALPORT_LIB -DQT_NETWORK_LIB \
+            $(if $(HAS_BT),-DQT_BLUETOOTH_LIB -DZOYI_HAS_BLUETOOTH)
 LDFLAGS  := -static -mwindows
 
 SRCS := $(wildcard *.cpp) $(wildcard core/*.cpp) $(wildcard ui/*.cpp)
@@ -52,11 +56,12 @@ vpath %.h core ui .
 PRL_LIBS := $(shell sh prl-libs.sh $(QT_PREFIX) $(QT_LIBDIR) $(QT_PLUGINS) \
     $(QT_PLUGINS)/platforms/qwindows.prl \
     $(QT_LIBDIR)/Qt6Widgets.prl $(QT_LIBDIR)/Qt6SerialPort.prl $(QT_LIBDIR)/Qt6Network.prl \
+    $(if $(HAS_BT),$(QT_LIBDIR)/Qt6Bluetooth.prl) \
     | tr ' ' '\n' \
     | grep -vE '^(-lssl|-lglib-2\.0|-lintl|-lpcre2-8|%/|.*libQt6OpenGL\.a)$$' \
     | tr '\n' ' ')
 QT_LIBS := $(QT_PLUGINS)/platforms/libqwindows.a -L$(QT_LIBDIR) \
-    -lQt6Widgets -lQt6SerialPort -lQt6Network $(PRL_LIBS) -ldbghelp -lbcrypt
+    -lQt6Widgets -lQt6SerialPort -lQt6Network $(if $(HAS_BT),-lQt6Bluetooth) $(PRL_LIBS) -ldbghelp -lbcrypt
 # -lbcrypt: MSYS2's static libcrypto calls BCryptGenRandom and its .prl
 # does not name bcrypt.
 
@@ -72,7 +77,7 @@ $(BUILD)/%.o: %.cpp
 
 $(BUILD)/moc_%.cpp: %.h
 	@mkdir -p $(dir $@)
-	$(MOC) $(INCS) $< -o $@
+	$(MOC) $(MOC_DEFS) $(INCS) $< -o $@
 
 $(BUILD)/moc_%.o: $(BUILD)/moc_%.cpp
 	@mkdir -p $(dir $@)
