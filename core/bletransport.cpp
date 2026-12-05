@@ -19,12 +19,11 @@
 #include <cstring>
 #include <functional>
 
-namespace {
+// Named namespace (external linkage) is mandatory for COM ABI structs:
+// inside an anonymous namespace, GCC -O2 sees zero subclasses in this TU and
+// devirtualizes pure-virtual COM calls into __cxa_pure_virtual / null calls.
+namespace winrt_abi {
 
-constexpr int kBleDefaultChunk = 20;
-constexpr int kBleMaxChunk = 244;
-
-// WinRT ABI basics (loaded dynamically from combase.dll so MinGW static builds need no WinRT import lib).
 using HString = void *;
 
 struct EventToken {
@@ -206,6 +205,15 @@ struct IGattCharacteristicAbi : IInspectableAbi {
     virtual HRESULT STDMETHODCALLTYPE add_ValueChanged(void *handler, EventToken *token) = 0;
     virtual HRESULT STDMETHODCALLTYPE remove_ValueChanged(EventToken token) = 0;
 };
+
+} // namespace winrt_abi
+
+namespace {
+
+using namespace winrt_abi;
+
+constexpr int kBleDefaultChunk = 20;
+constexpr int kBleMaxChunk = 244;
 
 // Official Windows 10/11 SDK IIDs.
 constexpr GUID kIidIAgileObject = {0x94EA2B94, 0xE9CC, 0x49E0, {0xC0, 0xFF, 0xEE, 0x64, 0xCA, 0x8F, 0x5B, 0x90}};
